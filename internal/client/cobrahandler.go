@@ -8,6 +8,7 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
 
@@ -444,8 +445,7 @@ func (h *CobraHandler) Start() bool {
 		}
 
 		// Use Cobra to execute the command
-		h.rootCmd.SetArgs(strings.Fields(line))
-		if err := h.rootCmd.Execute(); err != nil {
+		if err := h.execute(line); err != nil {
 			// Check if this is the special return to metaserver error
 			if err.Error() == "RETURN_TO_METASERVER" {
 				return true // Return to metaserver selection
@@ -454,6 +454,19 @@ func (h *CobraHandler) Start() bool {
 			fmt.Printf("Error: %v\n", err)
 		}
 	}
+}
+
+// execute runs one line typed at the prompt.
+func (h *CobraHandler) execute(line string) error {
+	// Cobra keeps flag values between runs: without this, "delete -r a" makes a later "delete b" recursive.
+	for _, cmd := range h.rootCmd.Commands() {
+		cmd.Flags().VisitAll(func(f *pflag.Flag) {
+			_ = f.Value.Set(f.DefValue)
+			f.Changed = false
+		})
+	}
+	h.rootCmd.SetArgs(strings.Fields(line))
+	return h.rootCmd.Execute()
 }
 
 // CobraCompleter implements readline.Completer using the Cobra command tree

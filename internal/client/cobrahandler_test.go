@@ -58,6 +58,33 @@ func TestNewCobraHandlerRegistersCoreCommands(t *testing.T) {
 	}
 }
 
+func TestCobraHandlerFlagsDoNotCarryOver(t *testing.T) {
+	cache, _, cleanup := setupCacheHandlerTest(t)
+	defer cleanup()
+	h := NewCobraHandler(cache)
+	run := func(line string) {
+		t.Helper()
+		if err := h.execute(line); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+	}
+	for _, dir := range []string{"a", "b"} {
+		run("mkdir " + dir)
+		run("cd " + dir)
+		run("create precious.txt")
+		run("cd ..")
+	}
+
+	run("delete -r a")
+	if err := h.execute("delete b"); err == nil {
+		t.Fatal("delete without -r removed a folder with a file in it")
+	}
+	run("delete --help")
+	if err := h.execute("delete b"); err == nil {
+		t.Fatal("delete after delete --help did not run")
+	}
+}
+
 func TestCobraCompleterCommandSuggestions(t *testing.T) {
 	h := NewCobraHandler(testCobraCacheHandler())
 	completer := &CobraCompleter{handler: h}
