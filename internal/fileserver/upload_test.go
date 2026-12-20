@@ -152,6 +152,28 @@ func TestUploadFile_FailedUploadKeepsExistingEmptyFile(t *testing.T) {
 	requireStored(t, fs, dir, "empty.txt", nil)
 }
 
+// A dead upload can end long after the user deleted its empty file and started again.
+func TestUploadFile_DeadUploadKeepsTheRetrysFile(t *testing.T) {
+	fs, h, dir := newUploadTest(t)
+	_, err := fs.CreateFile(dir, "photo.jpg", alice, domain.InodeTypeFile)
+	require.NoError(t, err)
+
+	var retry *domain.FID
+	dead := &mockUploadServer{endErr: errors.New("connection dropped"), requests: []*pb.UploadFileRequest{
+		{ParentFid: dir.ToProto(), Name: "photo.jpg", User: alice, Chunk: []byte("part")},
+	}}
+	dead.onRecv = func(idx int) {
+		if idx == 1 {
+			require.NoError(t, fs.DeleteFile(child(t, fs, dir, "photo.jpg").FID, alice, false))
+			retry, err = fs.CreateFile(dir, "photo.jpg", alice, domain.InodeTypeFile)
+			require.NoError(t, err)
+		}
+	}
+	require.Error(t, h.UploadFile(dead))
+
+	assert.Equal(t, retry.String(), child(t, fs, dir, "photo.jpg").FID.String())
+}
+
 func TestUploadFile_DuringDownloadOfTheSameFile(t *testing.T) {
 	fs, h, dir := newUploadTest(t)
 	old := bytes.Repeat([]byte("old "), chunkSize/4+1) // two chunks, so the swap happens between them

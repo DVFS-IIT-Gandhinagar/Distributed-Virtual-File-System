@@ -570,8 +570,9 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 }
 
 // cleanupFailedUpload removes the empty file that was created for an upload which then failed.
-func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, user string) {
-	if h.fileServer.removePlaceholder(parentFID, name) {
+// It goes by FID: by the time a dead upload ends, its name may belong to the user's retry.
+func (h *GRPCHandler) cleanupFailedUpload(fid *domain.FID, user string) {
+	if parentFID, name, ok := h.fileServer.removePlaceholder(fid); ok {
 		h.fileServer.NotifyFileDeletedInDir(parentFID, name, user) // CreateFile already announced it
 	}
 }
@@ -622,7 +623,7 @@ func (h *GRPCHandler) receiveUpload(stream pb.FileServer_UploadFileServer) (refu
 		up.discard()
 		if err := cmp.Or(broken, refused); err != nil {
 			log.Printf("UploadFile: upload of %s failed after %d bytes: %v", name, up.size, err)
-			h.cleanupFailedUpload(parentFID, name, user)
+			h.cleanupFailedUpload(up.fid, user)
 		}
 	}()
 

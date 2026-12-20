@@ -153,9 +153,9 @@ func TestNotify_EveryFolderChange(t *testing.T) {
 			require.True(t, resp.Success, resp.Error)
 		}},
 		{"failed upload removed", func() {
-			_, err := h.fileServer.CreateFile(dir, "partial.txt", alice, domain.InodeTypeFile)
+			fid, err := h.fileServer.CreateFile(dir, "partial.txt", alice, domain.InodeTypeFile)
 			require.NoError(t, err)
-			h.cleanupFailedUpload(dir, "partial.txt", alice)
+			h.cleanupFailedUpload(fid, alice)
 		}},
 	}
 	for _, s := range steps {

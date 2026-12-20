@@ -600,35 +600,36 @@ func (c *Client) uploadFileInternal(path, name string, parentFID *domain.FID) (*
 		return nil, err
 	}
 
+	send := func(offset uint64, chunk []byte) error {
+		return stream.Send(&pb.UploadFileRequest{
+			Chunk:     chunk,
+			Offset:    offset,
+			Name:      name,
+			User:      c.username,
+			ParentFid: parentFID.ToProto(),
+		})
+	}
+
+	// The first message carries no data, so it arrives at once and tells the server which file this
+	// is. Without it, a connection that breaks during the first chunk, which for most files is the
+	// whole file, leaves the server unable to remove the empty file CreateFile made.
+	err = send(0, nil)
 	buf := make([]byte, chunkSize)
 	offset := uint64(0)
-
-	for {
-		n, err := file.Read(buf)
-		// An empty file still needs one message, which tells the server what file this is.
-		if n > 0 || (err == io.EOF && offset == 0) {
-			req := &pb.UploadFileRequest{
-				Chunk:     buf[:n],
-				Offset:    offset,
-				Name:      name,
-				User:      c.username,
-				ParentFid: parentFID.ToProto(),
-			}
-
-			if err := stream.Send(req); err == io.EOF {
-				break // the server ended the upload; CloseAndRecv says why
-			} else if err != nil {
-				return nil, err
+	for err == nil {
+		var n int
+		n, err = file.Read(buf)
+		if n > 0 {
+			if sendErr := send(offset, buf[:n]); sendErr != nil {
+				err = sendErr
+				break
 			}
 			offset += uint64(n)
 		}
-
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
+	}
+	// io.EOF from Send means the server ended the upload, and CloseAndRecv says why.
+	if err != io.EOF {
+		return nil, err
 	}
 
 	res, err := stream.CloseAndRecv()

@@ -15,9 +15,11 @@ import (
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/metaserver"
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/storage/memory"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-func startTestFileServerGRPC(t *testing.T, msAddr string) (addr string, fs *fileserver.FileServer, cleanup func()) {
+func startTestFileServerGRPC(t *testing.T, msAddr string, opts ...grpc.ServerOption) (addr string, fs *fileserver.FileServer, cleanup func()) {
 	t.Helper()
 
 	rootDir := t.TempDir()
@@ -31,7 +33,7 @@ func startTestFileServerGRPC(t *testing.T, msAddr string) (addr string, fs *file
 		t.Fatalf("failed to listen for file server: %v", err)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(opts...)
 	fspb.RegisterFileServerServer(grpcServer, fileserver.NewGRPCHandler(fs))
 
 	go func() {
@@ -193,6 +195,47 @@ func TestClientUploadEmptyFile(t *testing.T) {
 			}
 			t.Fatalf("expected empty.txt with 0 bytes, got %+v", files)
 		})
+	}
+}
+
+// dropDataStream makes the server lose the connection as soon as file data arrives.
+type dropDataStream struct{ grpc.ServerStream }
+
+func (s dropDataStream) RecvMsg(m any) error {
+	if err := s.ServerStream.RecvMsg(m); err != nil {
+		return err
+	}
+	if req, ok := m.(*fspb.UploadFileRequest); ok && len(req.Chunk) > 0 {
+		return status.Error(codes.Unavailable, "connection lost")
+	}
+	return nil
+}
+
+// Most files fit in one chunk, so the connection can break before the server has seen any of it.
+func TestClientUploadBrokenInFirstChunkLeavesNoFile(t *testing.T) {
+	drop := grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, dropDataStream{ss})
+	})
+	fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "", drop)
+	defer cleanupFS()
+	c := connectTestClient(t, "alice", "alice", fsAddr)
+
+	local := filepath.Join(t.TempDir(), "photo.jpg")
+	if err := os.WriteFile(local, []byte("jpeg bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Upload(local); err == nil {
+		t.Fatal("expected the upload to fail")
+	}
+
+	files, err := c.ListFiles()
+	if err != nil {
+		t.Fatalf("ListFiles failed: %v", err)
+	}
+	for _, f := range files {
+		if f.Name == "photo.jpg" {
+			t.Fatalf("failed upload left %s with %d bytes", f.Name, f.Size)
+		}
 	}
 }
 

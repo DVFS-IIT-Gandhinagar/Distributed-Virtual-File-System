@@ -134,18 +134,18 @@ func (u *stagedUpload) discard() {
 	os.Remove(u.file.Name())
 }
 
-// removePlaceholder removes the empty file CreateFile made for an upload that then failed.
-// It reports false, and removes nothing, if the file has been used for anything else.
-func (fs *FileServer) removePlaceholder(parentFID *domain.FID, name string) bool {
+// removePlaceholder removes the empty file CreateFile made for an upload that then failed, and
+// returns where it was. It removes nothing if the file has been used for anything else.
+func (fs *FileServer) removePlaceholder(fid *domain.FID) (parentFID *domain.FID, name string, ok bool) {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	inode, err := fs.childFileLocked(parentFID, name)
-	if err != nil || !inode.Placeholder {
-		return false
+	inode, found := fs.inodes[fid.String()]
+	if !found || !inode.Placeholder || inode.Parent == nil {
+		return nil, "", false
 	}
 	if err := os.Remove(inode.OSPath); err != nil {
-		log.Printf("Warning: failed to remove '%s' after a failed upload: %v", name, err)
-		return false
+		log.Printf("Warning: failed to remove '%s' after a failed upload: %v", inode.Name, err)
+		return nil, "", false
 	}
 	delete(fs.inodes, inode.FID.String())
 	if relPath, err := filepath.Rel(fs.rootDir, inode.OSPath); err == nil {
@@ -155,5 +155,5 @@ func (fs *FileServer) removePlaceholder(parentFID *domain.FID, name string) bool
 	if err := fs.removeFromParent(inode); err != nil {
 		log.Printf("Warning: failed to remove from parent: %v", err)
 	}
-	return true
+	return inode.Parent.FID, inode.Name, true
 }
