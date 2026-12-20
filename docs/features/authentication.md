@@ -101,7 +101,7 @@ All FileServer gRPC handlers pass through a centralized Policy Enforcement Point
   | **`PermAdmin`** | `3` | Any Resource | Allowed only if caller is configured cluster administrator |
 - **Protected RPCs**:
   - `CreateFile`, `ReadFile`, `WriteFile`, `UploadFile`, `DownloadFile`
-  - `GetAttr`, `ListDir`, `ChangeDir`
+  - `GetAttr`, `ListDir`, `Path`, `ChangeDir`
   - `DeleteFile`, `TrashFile`, `RestoreFile`, `ShowTrash`
   - `Share`, `Unshare` (validates caller ownership before recursively updating directory subtree ACLs)
 

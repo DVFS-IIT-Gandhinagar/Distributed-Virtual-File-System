@@ -344,6 +344,15 @@ func (h *GRPCHandler) Path(ctx context.Context, req *pb.PathRequest) (*pb.PathRe
 	}
 
 	fid := domain.FIDFromProto(req.Fid)
+	if _, _, authErr := h.fileServer.Authorize(ctx, fid, PermRead); authErr != nil {
+		log.Printf("Path: auth error - %v", authErr)
+		opErr = authErr
+		return &pb.PathResponse{
+			Success: false,
+			Error:   authErr.Error(),
+		}, nil
+	}
+
 	path, err := h.fileServer.Path(fid)
 	if err != nil {
 		log.Printf("Path: error getting pwd - %v", err)

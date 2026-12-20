@@ -190,7 +190,7 @@ graph TD
 - **Server Session Tokens (SST)**: Upon successful handshake, the FileServer issues a 256-bit cryptographically secure random token (`sst_<43-character-base64url>`). The raw token is delivered to the client and never logged. The FileServer stores only its SHA-256 hash in a dedicated, thread-safe `SessionStore`.
 - **Network & IP Binding**: Every session binds to the caller's peer network address (`ctx.PeerIP`). Any SST replay attempt from a different IP address is immediately rejected with `codes.PermissionDenied`.
 - **Dual-Timeout Session Lifecycle**: Sessions enforce a 15-minute sliding inactivity timeout (`Touch()` updated on every valid RPC) bounded by an absolute 12-hour maximum lifetime ceiling. A background sweeper routine cleans expired sessions every 60 seconds.
-- **Centralized Policy Enforcement Point (PEP)**: Insecure Direct Object References (IDOR) are eliminated across all file and directory handlers (`ReadFile`, `WriteFile`, `UploadFile`, `DownloadFile`, `DeleteFile`, `TrashFile`, `RestoreFile`, `ShowTrash`, `ListDir`, `GetAttr`, `ChangeDir`, `Share`, `Unshare`) via `fs.Authorize(ctx, fid, perm)`. The server extracts caller identity strictly from validated session context, completely disregarding client-supplied username fields.
+- **Centralized Policy Enforcement Point (PEP)**: Insecure Direct Object References (IDOR) are eliminated across all file and directory handlers (`ReadFile`, `WriteFile`, `UploadFile`, `DownloadFile`, `DeleteFile`, `TrashFile`, `RestoreFile`, `ShowTrash`, `ListDir`, `GetAttr`, `Path`, `ChangeDir`, `Share`, `Unshare`) via `fs.Authorize(ctx, fid, perm)`. The server extracts caller identity strictly from validated session context, completely disregarding client-supplied username fields.
 
 #### 2. Cluster Plane Security
 - Cluster daemon RPCs (`RegisterFileServer`, `Heartbeat`) require Mutual TLS 1.3.
@@ -422,7 +422,7 @@ DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`
 | `GetAttr` | Unary | `GetAttrRequest` | `GetAttrResponse` | Queries inode attributes (name, type, size, version). Protected by PEP `PermRead`. |
 | `ListDir` | Unary | `ListDirRequest` | `ListDirResponse` | Returns listing of child directory entries (DirEntry slice). Protected by PEP `PermRead`. |
 | `Lookup` | Unary | `LookupRequest` | `LookupResponse` | Resolves child entry name within parent FID to target FID. |
-| `Path` | Unary | `PathRequest` | `PathResponse` | Reconstructs relative path string for display prompt. |
+| `Path` | Unary | `PathRequest` | `PathResponse` | Reconstructs relative path string for display prompt. Protected by PEP `PermRead`. |
 | `ChangeDir` | Unary | `ChangeDirRequest` | `ChangeDirResponse` | Validates target navigation directory and returns new active FID. Protected by PEP `PermRead`. |
 | `UploadFile` | Client Streaming | `stream UploadFileRequest` | `UploadFileResponse` | Streams 4 MB chunks to disk; verifies pre/post hashes; scraps partial writes on quota failure. Protected by PEP `PermWrite`. |
 | `DownloadFile` | Server Streaming | `DownloadFileRequest` | `stream DownloadFileResponse` | Streams 4 MB chunks to client for whole-file local caching. Protected by PEP `PermRead`. |

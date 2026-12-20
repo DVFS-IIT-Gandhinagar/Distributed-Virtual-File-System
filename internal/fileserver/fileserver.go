@@ -189,21 +189,22 @@ func (fs *FileServer) Authorize(ctx context.Context, fid *domain.FID, perm Permi
 	}
 
 	// 3. Evaluate Permissions against Inode ACL
+	// FIDs are easy to guess, so a refusal must not reveal the name or owner.
 	switch perm {
 	case PermRead:
 		if !fs.userCanAccessInode(inode, caller) {
-			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: user '%s' lacks READ permission on '%s'", caller, inode.Name)
+			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: user '%s' lacks READ permission on FID %s", caller, fid)
 		}
 
 	case PermWrite:
 		if !fs.userCanAccessInode(inode, caller) {
-			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: user '%s' lacks WRITE permission on '%s'", caller, inode.Name)
+			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: user '%s' lacks WRITE permission on FID %s", caller, fid)
 		}
 
 	case PermDelete:
 		// Delete/Trash requires ownership of target resource
 		if inode.ACL.Owner != caller {
-			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: user '%s' does not own '%s' (owner: '%s')", caller, inode.Name, inode.ACL.Owner)
+			return nil, caller, status.Errorf(codes.PermissionDenied, "permission denied: only the owner can do this")
 		}
 
 	case PermAdmin:
@@ -802,7 +803,7 @@ func (fs *FileServer) RestoreFile(fid *domain.FID, root_user, requester string) 
 		return "", fmt.Errorf("file not found: %s", fid.String())
 	}
 	if !userCanAccessInode(inode, requester) {
-		return "", fmt.Errorf("permission denied: user '%s' cannot restore '%s'", requester, inode.Name)
+		return "", fmt.Errorf("permission denied: user '%s' cannot restore FID %s", requester, fid)
 	}
 
 	trashInode, err := fs.getOrCreateTrashDirLocked(root_user)

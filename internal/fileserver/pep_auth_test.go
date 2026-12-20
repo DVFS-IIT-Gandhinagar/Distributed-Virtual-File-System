@@ -183,6 +183,58 @@ func TestPEP_Handler_GetAttr_ListDir_IDORPrevention(t *testing.T) {
 	assert.True(t, listRespAlice.Success)
 }
 
+// TestPEP_Handler_FolderNamesStayPrivate guesses another user's folder FID, once for each kind of
+// refusal. Neither the answer nor the refusal may name the folder or its owner.
+func TestPEP_Handler_FolderNamesStayPrivate(t *testing.T) {
+	const folder = "private_folder"
+	fs := newTestFileServer(t)
+	h := NewGRPCHandler(fs)
+	_, err := fs.GetUserRoot(bob, bob)
+	require.NoError(t, err)
+	root, err := fs.GetUserRoot(alice, alice)
+	require.NoError(t, err)
+	dir, err := fs.CreateFile(root, folder, alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+	fid := dir.ToProto()
+
+	type response interface {
+		GetSuccess() bool
+		GetError() string
+		String() string
+	}
+	for name, call := range map[string]func(context.Context) (response, error){
+		"Path": func(ctx context.Context) (response, error) {
+			return h.Path(ctx, &pb.PathRequest{Fid: fid, RootUser: bob})
+		},
+		"CreateFile": func(ctx context.Context) (response, error) {
+			return h.CreateFile(ctx, &pb.CreateFileRequest{Fid: fid, Name: "x", RootUser: bob})
+		},
+		"TrashFile": func(ctx context.Context) (response, error) {
+			return h.TrashFile(ctx, &pb.TrashFileRequest{Fid: fid, RootUser: bob})
+		},
+		"RestoreFile": func(ctx context.Context) (response, error) {
+			return h.RestoreFile(ctx, &pb.RestoreFileRequest{Fid: fid, RootUser: bob, Username: bob})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := call(contextWithUser(bob))
+			require.NoError(t, err)
+			assert.False(t, resp.GetSuccess())
+			assert.Contains(t, resp.GetError(), "permission denied")
+			assert.NotContains(t, resp.String(), folder)
+			assert.NotContains(t, resp.String(), alice)
+		})
+	}
+
+	require.NoError(t, fs.Share(alice, bob, dir))
+	for _, user := range []string{alice, bob} {
+		resp, err := h.Path(contextWithUser(user), &pb.PathRequest{Fid: fid, RootUser: alice})
+		require.NoError(t, err)
+		assert.True(t, resp.Success, "%s may read the folder: %s", user, resp.Error)
+		assert.Equal(t, folder, resp.Path)
+	}
+}
+
 // TestPEP_Handler_Share_Unshare_IDORPrevention verifies that only the actual resource
 // owner can share or unshare a directory.
 func TestPEP_Handler_Share_Unshare_IDORPrevention(t *testing.T) {
