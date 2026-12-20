@@ -52,9 +52,10 @@ In `internal/fileserver/inodestore.go`, every FileServer root maintains a persis
 ```
 
 - **Path Normalization**: Before lookup or storage, paths are converted to forward slashes (`/`) and cleaned via `filepath.Clean` to guarantee cross-platform consistency between Linux and Windows hosts.
-- **Deterministic ID Allocation**: If a path exists in `.dvfs_inodes_index.json`, its Inode ID is preserved across restarts. Only new files allocate a fresh ID from `next_inode_id`.
+- **Deterministic ID Allocation**: If a path exists in `.dvfs_inodes_index.json`, its Inode ID is preserved across restarts. Only new files allocate a fresh ID from `next_inode_id`. Each start skips one million IDs, so an ID given out just before a power cut, and lost with it, never comes to mean another file.
+- **Unreadable Index**: If the index exists but cannot be read, the FileServer refuses to start and names the file, rather than renumbering every file and folder. Restore it from a backup, or delete it to accept new numbers.
 - **Thread Safety**: All InodeStore operations are synchronized with a dedicated `sync.Mutex`.
-- **Atomic Commits**: Saved via write-to-temp and atomic `os.Rename`.
+- **Atomic Commits**: Saved via write-to-temp and atomic `os.Rename`. The old index is replaced, never removed first, so a killed server always finds a complete one.
 
 #### Client Session Restoration (`ReRegister`)
 When a FileServer crashes and restarts, its volatile in-memory client registrations and callback channels are erased. Rather than forcing clients to terminate and relaunch:

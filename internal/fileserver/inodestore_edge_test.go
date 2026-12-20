@@ -3,6 +3,7 @@ package fileserver
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,34 +52,24 @@ func TestInodeStoreRenamePrefixSubtree(t *testing.T) {
 	}
 }
 
-// TestInodeStoreCorruptFileRecovery verifies that a corrupted index file on disk
-// causes InodeStore to gracefully log a warning and start fresh rather than crashing.
-func TestInodeStoreCorruptFileRecovery(t *testing.T) {
-	tmpDir := t.TempDir()
-	indexPath := filepath.Join(tmpDir, inodeIndexFilename)
+// TestInodeStoreRefusesUnreadableIndex: clients know every file and folder by its number, so
+// starting from 0 again would point them at the wrong ones. Only an admin can decide what to do.
+func TestInodeStoreRefusesUnreadableIndex(t *testing.T) {
+	for name, content := range map[string]string{"corrupt": "{corrupted json content...", "emptied": ""} {
+		t.Run(name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			indexPath := filepath.Join(tmpDir, inodeIndexFilename)
+			if err := os.WriteFile(indexPath, []byte(content), 0644); err != nil {
+				t.Fatalf("failed to write the index: %v", err)
+			}
 
-	// Write invalid JSON
-	if err := os.WriteFile(indexPath, []byte("{corrupted json content..."), 0644); err != nil {
-		t.Fatalf("failed to write corrupted file: %v", err)
-	}
-
-	store, err := NewInodeStore(tmpDir)
-	if err != nil {
-		t.Fatalf("expected NewInodeStore to handle corrupt file gracefully, but returned err: %v", err)
-	}
-
-	// Should start fresh with NextInodeID == 0
-	if store.NextInodeID() != 0 {
-		t.Errorf("expected NextInodeID=0 after corrupt index recovery, got %d", store.NextInodeID())
-	}
-
-	// Should be able to assign and save normally
-	id := store.GetOrAssign("alice/test.txt")
-	if id != 0 {
-		t.Errorf("expected first assigned ID to be 0, got %d", id)
-	}
-	if err := store.Save(); err != nil {
-		t.Fatalf("Save after recovery failed: %v", err)
+			if _, err := NewInodeStore(tmpDir); err == nil || !strings.Contains(err.Error(), indexPath) {
+				t.Fatalf("expected an error naming %s, got %v", indexPath, err)
+			}
+			if got, err := os.ReadFile(indexPath); err != nil || string(got) != content {
+				t.Fatalf("the unreadable index must be left as it was, got %q (%v)", got, err)
+			}
+		})
 	}
 }
 

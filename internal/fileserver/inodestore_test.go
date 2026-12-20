@@ -1,6 +1,8 @@
 package fileserver
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -146,5 +148,54 @@ func TestInodeStorePathNormalization(t *testing.T) {
 
 	if id1 != id2 || id1 != id3 {
 		t.Errorf("path normalization failed: id1=%d, id2=%d, id3=%d", id1, id2, id3)
+	}
+}
+
+// A server can be killed at any moment, and one that starts without its index numbers every
+// folder again, so that clients upload into the wrong one.
+func TestInodeStoreSaveNeverLeavesNoIndex(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewInodeStore(dir)
+	if err != nil {
+		t.Fatalf("NewInodeStore failed: %v", err)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+
+	stop, missing := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		for {
+			select {
+			case <-stop:
+				missing <- n
+				return
+			default:
+				if _, err := os.Stat(store.indexPath); os.IsNotExist(err) {
+					n++
+				}
+			}
+		}
+	}()
+	for i := range 300 {
+		store.GetOrAssign(fmt.Sprintf("alice/f%d", i))
+		_ = store.Save() // Windows may refuse while the file is being looked at; the old index stays then
+	}
+	close(stop)
+	if n := <-missing; n > 0 {
+		t.Errorf("the index was missing %d times while it was being saved", n)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	reloaded, err := NewInodeStore(dir)
+	if err != nil {
+		t.Fatalf("NewInodeStore failed: %v", err)
+	}
+	for i := range 300 {
+		if _, ok := reloaded.Get(fmt.Sprintf("alice/f%d", i)); !ok {
+			t.Fatalf("f%d is not in the saved index", i)
+		}
 	}
 }
