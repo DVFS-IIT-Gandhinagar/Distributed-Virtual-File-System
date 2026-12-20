@@ -136,7 +136,7 @@ sequenceDiagram
     User->>DVFSClient: upload ./bigfile.pdf
     DVFSClient->>DVFSClient: lookup curr dir FID
     DVFSClient->>FileServer: UploadFile stream open (parentFID, name, size)
-    FileServer->>QuotaStore: checkStorageQuotaWithAdditional
+    FileServer->>QuotaStore: checkRoomForUpload
     FileServer->>InodeStore: GetOrAssign path -> inodeID
     loop Chunk loop (4MB each)
         DVFSClient->>FileServer: chunk bytes

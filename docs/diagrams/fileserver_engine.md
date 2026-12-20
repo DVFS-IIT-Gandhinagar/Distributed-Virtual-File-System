@@ -53,7 +53,7 @@ sequenceDiagram
     participant CB as CallbackServer
 
     Client->>Handler: UploadFile (Stream)
-    Handler->>FS: checkStorageQuotaWithAdditional(user, size)
+    Handler->>FS: checkRoomForUpload(user, parentFID, name, size)
     FS-->>Handler: Quota OK (Logical & Physical)
     
     Handler->>FS: CreateFile(parentFID, name, user, type)

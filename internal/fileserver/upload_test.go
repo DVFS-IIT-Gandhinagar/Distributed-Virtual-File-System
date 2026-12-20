@@ -234,3 +234,60 @@ func TestNewFileServer_DropsUploadsCutOffByACrash(t *testing.T) {
 	assert.Equal(t, len(fs.inodes), len(restarted.inodes))
 	requireStored(t, restarted, dir, "a.txt", []byte("original"))
 }
+
+func TestCreateFile_ReplacingIsChargedForGrowthOnly(t *testing.T) {
+	tests := []struct {
+		name  string
+		quota uint64
+		file  string
+		size  int
+		want  bool
+	}{
+		{"same size", 100, "old.bin", 60, true},
+		{"smaller", 100, "old.bin", 10, true},
+		{"grows to exactly the quota", 100, "old.bin", 100, true},
+		{"grows past the quota", 100, "old.bin", 101, false},
+		{"new file beside it", 100, "new.bin", 41, false},
+		// An admin can set a quota below what is already stored.
+		{"over quota, smaller", 50, "old.bin", 55, true},
+		{"over quota, larger", 50, "old.bin", 61, false},
+		{"over quota, new file", 50, "new.bin", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fs, h, dir := newUploadTest(t)
+			original := bytes.Repeat([]byte("o"), 60)
+			_, err := upload(t, h, dir, "old.bin", nil, original)
+			require.NoError(t, err)
+			require.NoError(t, fs.SetUserQuota(alice, tt.quota))
+
+			resp, err := h.CreateFile(context.Background(), &pb.CreateFileRequest{
+				Name: tt.file, RootUser: alice, Fid: dir.ToProto(), Type: pb.InodeType_FILE, Size: uint64(tt.size),
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, resp.Success, resp.Error)
+			if !tt.want {
+				assert.Contains(t, resp.Error, "storage quota exceeded")
+				requireStored(t, fs, dir, "old.bin", original)
+				return
+			}
+			content := bytes.Repeat([]byte("n"), tt.size)
+			up, err := upload(t, h, dir, tt.file, nil, content)
+			require.NoError(t, err)
+			require.True(t, up.Success, up.Error)
+			requireStored(t, fs, dir, tt.file, content)
+		})
+	}
+}
+
+// The quota error tells how much room is left, so it must not be shown to people without access.
+func TestCreateFile_ChecksAccessBeforeQuota(t *testing.T) {
+	fs, h, dir := newUploadTest(t)
+	require.NoError(t, fs.SetUserQuota(alice, 10))
+	resp, err := h.CreateFile(contextWithUser(bob), &pb.CreateFileRequest{
+		Name: "x", RootUser: alice, Fid: dir.ToProto(), Type: pb.InodeType_FILE, Size: 11,
+	})
+	require.NoError(t, err)
+	require.False(t, resp.Success)
+	assert.Contains(t, resp.Error, "permission denied")
+}

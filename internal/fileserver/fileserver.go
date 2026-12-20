@@ -927,6 +927,25 @@ func (fs *FileServer) checkStorageQuotaWithAdditional(username string, additiona
 	return nil
 }
 
+// checkRoomForUpload checks, before any data is sent, that name in a folder may become size bytes long.
+// Replacing a file is charged for the growth only, but the disk holds both versions until the upload ends.
+func (fs *FileServer) checkRoomForUpload(username string, parentFID *domain.FID, name string, size uint64) error {
+	fs.mu.RLock()
+	inode, err := fs.childFileLocked(parentFID, name)
+	if err != nil { // a new file or folder
+		fs.mu.RUnlock()
+		return fs.checkStorageQuotaWithAdditional(username, size)
+	}
+	if size > inode.Size {
+		err = fs.checkQuotaLocked(inode, size-inode.Size)
+	}
+	fs.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return fs.checkDiskSpace(size)
+}
+
 // checkDiskSpace verifies that n more bytes leave the 20 GiB safety buffer free on the physical disk.
 func (fs *FileServer) checkDiskSpace(n uint64) error {
 	_, _, diskFree, _ := readDiskStats(fs.rootDir)

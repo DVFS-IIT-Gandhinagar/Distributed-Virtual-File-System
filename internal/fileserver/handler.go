@@ -508,16 +508,6 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 		}, nil
 	}
 
-	err := h.fileServer.checkStorageQuotaWithAdditional(req.RootUser, req.Size) // check if user has exceeded storage quota before allowing upload
-	if err != nil {
-		log.Println(err)
-		opErr = err
-		return &pb.CreateFileResponse{
-			Success: false,
-			Error:   err.Error(),
-		}, nil
-	}
-
 	if strings.Contains(req.Name, "/") || strings.Contains(req.Name, "\\") || req.Name == ".." || req.Name == "." || filepath.Clean(req.Name) != req.Name || filepath.IsAbs(req.Name) {
 		log.Printf("CreateFile: error - nested paths are not supported")
 		opErr = errors.New("nested paths are not supported")
@@ -543,6 +533,17 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	effectiveUser := req.RootUser
 	if caller != "" {
 		effectiveUser = caller
+	}
+
+	// After authorization: the error says how much room the folder's owner has left.
+	err := h.fileServer.checkRoomForUpload(req.RootUser, parentFID, req.Name, req.Size)
+	if err != nil {
+		log.Println(err)
+		opErr = err
+		return &pb.CreateFileResponse{
+			Success: false,
+			Error:   err.Error(),
+		}, nil
 	}
 
 	// create file

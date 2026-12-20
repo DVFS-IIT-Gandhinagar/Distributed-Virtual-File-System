@@ -255,7 +255,7 @@ sequenceDiagram
     participant FS as FileServer
 
     User->>CL: upload dataset.csv
-    CL->>FS: Pre-flight check / checkStorageQuotaWithAdditional
+    CL->>FS: CreateFile with the file size / checkRoomForUpload
     loop For each 4 MB chunk
         CL->>FS: UploadFile stream chunk [4 MB raw bytes]
         FS->>FS: Append chunk to .dvfs_uploads/<random> & AddBytesWritten(len)
