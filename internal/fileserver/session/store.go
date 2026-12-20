@@ -90,17 +90,29 @@ func (s *Store) CreateSession(
 		}
 	}
 
-	// 2. Per-User Limit Enforcement (FIFO Eviction of Oldest Session)
+	// 2. Per-User Limit Enforcement. The longest idle session goes, not the oldest: a window closed
+	// without exit keeps its session until it expires, and the oldest one may still be in use.
 	userHashes := s.userSessions[username]
 	if len(userHashes) >= s.perUserLimit {
-		oldestHash := userHashes[0]
-		if oldSess, ok := s.sessions[oldestHash]; ok {
+		var idlest string
+		var idleSince time.Time
+		for _, hash := range userHashes {
+			sess, ok := s.sessions[hash]
+			if !ok {
+				idlest = hash // already gone, so dropping it costs nobody a session
+				break
+			}
+			if idlest == "" || sess.LastSeenAt.Before(idleSince) {
+				idlest, idleSince = hash, sess.LastSeenAt
+			}
+		}
+		if oldSess, ok := s.sessions[idlest]; ok {
 			delete(s.clientIndex, oldSess.ClientID)
 		}
-		delete(s.sessions, oldestHash)
-		s.userSessions[username] = userHashes[1:]
-		if len(oldestHash) >= 8 {
-			log.Printf("[SESSION] Evicted oldest session %s for user %s (cap=%d reached)", oldestHash[:8], username, s.perUserLimit)
+		delete(s.sessions, idlest)
+		s.removeFromUserSliceLocked(username, idlest)
+		if len(idlest) >= 8 {
+			log.Printf("[SESSION] Evicted longest idle session %s for user %s (cap=%d reached)", idlest[:8], username, s.perUserLimit)
 		}
 	}
 

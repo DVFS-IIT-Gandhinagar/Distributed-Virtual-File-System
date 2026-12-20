@@ -391,3 +391,36 @@ func TestCreateFile_CannotTouchAFoldersPermissions(t *testing.T) {
 		})
 	}
 }
+
+// Merging a folder into a file of the same name, or uploading a file over a folder, must fail.
+func TestCreateFile_NameTakenByTheOtherType(t *testing.T) {
+	for _, existing := range []domain.InodeType{domain.InodeTypeFile, domain.InodeTypeDirectory} {
+		t.Run(existing.String(), func(t *testing.T) {
+			fs, _, dir := newUploadTest(t)
+			_, err := fs.CreateFile(dir, "report", alice, existing)
+			require.NoError(t, err)
+			other := map[domain.InodeType]domain.InodeType{
+				domain.InodeTypeFile:      domain.InodeTypeDirectory,
+				domain.InodeTypeDirectory: domain.InodeTypeFile,
+			}[existing]
+
+			_, err = fs.CreateFile(dir, "report", alice, other)
+			assert.Error(t, err)
+			assert.Equal(t, existing, child(t, fs, dir, "report").Type)
+		})
+	}
+}
+
+// Someone the folder is shared with creates as themselves, so the owner's trash must still count.
+func TestCreateFile_SharedUserCannotAddToTrashedFolder(t *testing.T) {
+	fs, _, root := newUploadTest(t)
+	_, err := fs.GetUserRoot(bob, bob)
+	require.NoError(t, err)
+	docs, err := fs.CreateFile(root, "docs", alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+	_, err = fs.TrashFile(docs, alice, true)
+	require.NoError(t, err)
+
+	_, err = fs.CreateFile(docs, "new.txt", bob, domain.InodeTypeFile)
+	assert.Error(t, err)
+}

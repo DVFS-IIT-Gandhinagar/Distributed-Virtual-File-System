@@ -158,6 +158,38 @@ func TestSessionStore_PerUserLimitAndEviction(t *testing.T) {
 	}
 }
 
+// Windows closed without exit keep their sessions, so reaching the cap must not end one in use.
+func TestSessionStore_EvictsTheLongestIdleSession(t *testing.T) {
+	store := NewStore(10*time.Minute, 1*time.Second)
+	defer store.Close()
+
+	user := "dave@gmail.com"
+	tokens := make([]string, 6)
+	for i := range tokens {
+		tokens[i], _ = GenerateSST()
+		if i == len(tokens)-1 {
+			break // the cap is reached; this one is created below
+		}
+		_, err := store.CreateSession(tokens[i], user, "", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("CreateSession %d failed: %v", i, err)
+		}
+		// The first window is uploading; the others were closed one minute apart.
+		store.sessions[HashSST(tokens[i])].LastSeenAt = time.Now().Add(time.Duration(i-5) * time.Minute)
+	}
+	store.sessions[HashSST(tokens[0])].LastSeenAt = time.Now()
+
+	if _, err := store.CreateSession(tokens[5], user, "", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession 5 failed: %v", err)
+	}
+	if _, err := store.ValidateSession(tokens[0], "127.0.0.1:3333"); err != nil {
+		t.Fatalf("the session in use was evicted: %v", err)
+	}
+	if _, err := store.ValidateSession(tokens[1], "127.0.0.1:3333"); err != ErrSessionNotFound {
+		t.Fatalf("the longest idle session should be evicted, got: %v", err)
+	}
+}
+
 func TestSessionStore_Revocation(t *testing.T) {
 	store := NewStore(10*time.Minute, 1*time.Second)
 	defer store.Close()

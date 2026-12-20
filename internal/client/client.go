@@ -324,7 +324,6 @@ func (c *Client) Disconnect() {
 	if c == nil {
 		return
 	}
-	c.sessionToken = ""
 	if c.serverConn != nil && c.username != "" {
 		func() {
 			defer func() { _ = recover() }()
@@ -337,6 +336,7 @@ func (c *Client) Disconnect() {
 		}()
 		c.serverConn = nil
 	}
+	c.sessionToken = "" // only now: the server accepts UnregisterClient only with the session token
 	if c.grpcConn != nil {
 		_ = c.grpcConn.Close()
 		c.grpcConn = nil

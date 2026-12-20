@@ -500,23 +500,6 @@ func (fs *FileServer) uniqueNameInDirLocked(dir *domain.Inode, desired string, i
 	return fmt.Sprintf("%s__%d", desired, inodeID)
 }
 
-func (fs *FileServer) isUnderTrashLocked(inode *domain.Inode, root_user string) bool {
-	trashInode, err := fs.getOrCreateTrashDirLocked(root_user)
-	if err != nil {
-		return false
-	}
-
-	for n := inode; n != nil; n = n.Parent {
-		if n.FID != nil && n.FID.String() == trashInode.FID.String() {
-			return true
-		}
-		if n.Parent == nil || (n.Parent.FID != nil && n.FID != nil && n.Parent.FID.String() == n.FID.String()) {
-			break
-		}
-	}
-	return false
-}
-
 func pathContainsTrashSegment(path string) bool {
 	parts := strings.Split(path, "/")
 	for _, part := range parts {
@@ -1449,12 +1432,16 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 	// if same name exists, return existing one's fid instead of error to make it idempotent
 	existingInode, err := fs.GetChildInodeByName(parentInode, name)
 	if err == nil {
+		if existingInode.Type != fileType {
+			return nil, fmt.Errorf("%s already exists as a %s", name, existingInode.Type)
+		}
 		existingInode.Placeholder = false // asked for twice, so a failed upload must not remove it
 		return existingInode.FID, nil
 	}
 
-	// Disallow creating inside trash.
-	if fs.isUnderTrashLocked(parentInode, root_user) {
+	// Disallow creating inside trash. The folder owner's trash, which is not the caller's when the
+	// folder is shared with them.
+	if fs.isUnderRootTrashLocked(parentInode, rootOf(parentInode).FID) {
 		return nil, fmt.Errorf("cannot create files/directories inside trash")
 	}
 
