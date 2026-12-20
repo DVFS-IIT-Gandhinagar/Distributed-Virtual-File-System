@@ -171,8 +171,9 @@ stateDiagram-v2
     state "Empty (No .dvfs_inodes_index.json)" as Empty
     state "Loaded (from disk)" as Loaded
     state "Modified (Memory updated)" as Modified
+    state "Appending (one line per change)" as Appending
     state "Saving (tmp file write)" as Saving
-    state "Saved (atomic rename)" as Saved
+    state "Saved" as Saved
 
     [*] --> Empty : New Install
     Empty --> Loaded : Startup / Load
@@ -182,7 +183,9 @@ stateDiagram-v2
     Loaded --> Modified : RenamePrefix (Move/Trash)
     Loaded --> Modified : Remove (Permanent Delete)
 
-    Modified --> Saving : Save() Called
+    Modified --> Appending : Save()
+    Appending --> Saved
+    Modified --> Saving : Save() at startup, after a failed append, or with more changes than files
     Saving --> Saved : os.Rename(tmp, index)
     Saved --> Loaded
 ```

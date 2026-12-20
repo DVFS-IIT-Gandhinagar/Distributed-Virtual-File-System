@@ -220,7 +220,7 @@ graph TD
 - **Authoritative Enforcement**: When a client requests any file operation, the FileServer validates the requesting user against the target inode's ACL before executing physical disk I/O. The MetaServer never participates in access control.
 - **Lock Discipline**: All FileServer operations lock `fs.mu` (`sync.RWMutex`). Any outgoing network RPCs (such as `RootShare` or `RootUnshare` to the MetaServer) are executed **strictly after unlocking** `fs.mu` to eliminate distributed deadlocks.
 - **Durable Cluster Metadata**: MetaServer routing state (fileservers, users, shares) lives in MongoDB. The in-memory maps remain the read path; every mutation is a targeted single-document write issued *after* `ms.mu` is released.
-- **Atomic Persistence**: Remaining on-disk state (`.acl`, `quota_config.json`, `fileserver_shares.json`, `.dvfs_inodes_index.json`, `command_history.json`, `admin_alerts.json`) writes to a temporary file (`.tmp`) followed by an atomic `os.Rename`. This prevents corruption in the event of an ungraceful shutdown.
+- **Atomic Persistence**: Remaining on-disk state (`.acl`, `quota_config.json`, `fileserver_shares.json`, `.dvfs_inodes_index.json`, `command_history.json`, `admin_alerts.json`) writes to a temporary file (`.tmp`) followed by an atomic `os.Rename`. This prevents corruption in the event of an ungraceful shutdown. `.dvfs_inodes_index.json` is written this way only now and then; in between, each change is appended to it as one line.
 
 ### 1.6 Core Operation Workflows
 
