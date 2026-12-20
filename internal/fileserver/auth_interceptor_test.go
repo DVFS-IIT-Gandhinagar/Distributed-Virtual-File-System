@@ -87,7 +87,7 @@ func TestUnaryAuthInterceptor_HandshakeAndSST(t *testing.T) {
 	rawSST, err := session.GenerateSST()
 	require.NoError(t, err)
 
-	sess, err := store.CreateSession(rawSST, "alice@example.com", "client-1", "127.0.0.1:5000", "127.0.0.1:6000", "fs-root-1", time.Now().Add(1*time.Hour))
+	sess, err := store.CreateSession(rawSST, "alice@example.com", "client-1", "127.0.0.1:5000", "fs-root-1", time.Now().Add(1*time.Hour))
 	require.NoError(t, err)
 	require.NotNil(t, sess)
 
@@ -141,7 +141,7 @@ func TestStreamAuthInterceptor_SSTEnforcement(t *testing.T) {
 	rawSST, err := session.GenerateSST()
 	require.NoError(t, err)
 
-	_, err = store.CreateSession(rawSST, "alice@example.com", "client-1", "127.0.0.1:5000", "", "", time.Now().Add(1*time.Hour))
+	_, err = store.CreateSession(rawSST, "alice@example.com", "client-1", "127.0.0.1:5000", "", time.Now().Add(1*time.Hour))
 	require.NoError(t, err)
 
 	peerAlice := &peer.Peer{Addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5000}}
@@ -195,7 +195,6 @@ func TestGRPCHandler_SessionLifecycle(t *testing.T) {
 		RootUser:        "alice@example.com",
 		RootPath:        "alice@example.com",
 		ClientId:        "client-alice-lifecycle-1",
-		CallbackAddress: "127.0.0.1:54322",
 	})
 	require.NoError(t, err)
 	assert.True(t, regResp.Success)

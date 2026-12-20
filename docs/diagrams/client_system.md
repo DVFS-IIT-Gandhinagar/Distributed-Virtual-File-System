@@ -1,6 +1,6 @@
 # DVFS Client System Architecture Diagrams
 
-This document outlines the detailed system architecture and interactions of the DVFS Client Shell, Caching System, and Callback Listener.
+This document outlines the detailed system architecture and interactions of the DVFS Client Shell, Caching System, and Change Stream.
 
 ## 1. Client System Component Map
 
@@ -8,7 +8,7 @@ This document outlines the detailed system architecture and interactions of the 
 graph TD
     A[cmd/client/main.go] -->|Initializes| B(Client)
     A -->|Initializes| C(CacheHandler)
-    A -->|Initializes| D(CallbackServer)
+    B -->|Opens| D("change stream (watch.go)")
     A -->|Starts| E(readline REPL)
     
     C -->|Contains| F["root CNode"]
@@ -20,8 +20,8 @@ graph TD
     B -->|Contains| K[username]
     B -->|Contains| L[rootUser]
     
-    D -->|Listens on| M["ephemeral port"]
-    D -->|Receives| N["Invalidate RPCs"]
+    D -->|WatchEvents RPC| J
+    D -->|Queues changed FIDs on| B
     
     O[CobraCompleter] -->|Reads children for tab completion| G
     
@@ -67,7 +67,6 @@ sequenceDiagram
     participant Client
     participant MetaServerConn
     participant FileServerConn
-    participant CallbackServer
 
     User->>MainLoop: Launch client (flags)
     MainLoop->>Client: Dial MetaServer (mTLS)
@@ -77,8 +76,8 @@ sequenceDiagram
     User->>MainLoop: Selects root
     MainLoop->>Client: Navigate (get FileServer address)
     Client->>FileServerConn: Dial FileServer (mTLS)
-    MainLoop->>CallbackServer: Start listening (ephemeral port)
-    Client->>FileServerConn: RegisterClient (send CallbackAddress)
+    Client->>FileServerConn: RegisterClient
+    Client->>FileServerConn: WatchEvents (stays open)
     Client->>FileServerConn: ListDir(rootFID)
     FileServerConn-->>Client: Directory contents
     MainLoop->>CacheHandler: Populate CNode tree
@@ -107,19 +106,19 @@ flowchart TD
     J --> F
 ```
 
-## 5. Push Invalidation Callback Handler
+## 5. Change Notice Handling
 
 ```mermaid
 sequenceDiagram
     participant FileServer
-    participant CallbackServer
+    participant WatchGoroutine
     participant CacheHandler
     participant ReadlinePrompt
 
-    FileServer->>CallbackServer: Invalidate RPC (new_version field multiplexing)
-    
-    CallbackServer->>CallbackServer: queue FID on the Client
-    CallbackServer->>ReadlinePrompt: notify via SetNotifyWriter (updated, added or deleted)
+    WatchGoroutine->>FileServer: WatchEvents(currentDir)
+    FileServer-->>WatchGoroutine: WatchEvent{type, fid}
+    WatchGoroutine->>WatchGoroutine: queue FID on the Client
+    WatchGoroutine->>ReadlinePrompt: notify via SetNotifyWriter (updated, added or deleted)
     ReadlinePrompt->>CacheHandler: next ls, read, cd or viscache
     CacheHandler->>CacheHandler: take queued FIDs, drop cached content
     CacheHandler->>FileServer: ListDir (current directory)
@@ -159,8 +158,9 @@ sequenceDiagram
 
     User->>CacheHandler: refresh
     CacheHandler->>Client: ReRegister
-    Client->>FileServer: RegisterClient RPC(username, rootUser, rootPath, callbackAddress)
+    Client->>FileServer: RegisterClient RPC(clientID, username, rootUser, rootPath)
     FileServer-->>Client: returns rootFID (stable due to InodeStore)
+    Client->>FileServer: reopen WatchEvents if it is down
     Client->>CacheHandler: Validate rootFID matches cached root
     CacheHandler->>CacheHandler: populateCurrentDirCache -> ListDir
 ```

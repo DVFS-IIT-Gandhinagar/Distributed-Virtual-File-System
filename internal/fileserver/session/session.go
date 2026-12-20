@@ -10,7 +10,6 @@ type Session struct {
 	Username     string    // Verified identity (Google email)
 	ClientID     string    // Client instance identifier
 	ClientIP     string    // Bound transport peer IP address
-	CallbackAddr string    // Callback endpoint address for file updates
 	RootFID      string    // User root directory FID
 	CreatedAt    time.Time // Initial registration timestamp
 	LastSeenAt   time.Time // Last activity timestamp (idle timeout marker)

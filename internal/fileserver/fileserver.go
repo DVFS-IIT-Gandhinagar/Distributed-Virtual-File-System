@@ -33,7 +33,8 @@ type FileServer struct {
 	trashMeta    map[string]trashEntry // trashed inode FID string -> metadata (best-effort, in-memory)
 	msAddr       string
 	Shared       map[string][]string       // directory path -> users map (e.g., "umang/proj" -> ["romit"])
-	sessions     map[string]*clientSession // username -> last known session metadata
+	watchers     map[string]*watcher       // client ID -> open change stream
+	watchCheck   time.Duration
 	sessionStore *session.Store            // Decoupled, thread-safe session store
 	startTime    time.Time
 	quotas       map[string]uint64 // username -> quota in bytes
@@ -75,7 +76,8 @@ func NewFileServer(serverID, rootDir string, msAddr string) (*FileServer, error)
 		trashMeta:   make(map[string]trashEntry),
 		msAddr:      msAddr,
 		Shared:      make(map[string][]string),
-		sessions:     make(map[string]*clientSession),
+		watchers:     make(map[string]*watcher),
+		watchCheck:   defaultWatchCheck,
 		sessionStore: session.NewStore(session.DefaultIdleTTL, session.DefaultSweepInterval),
 		startTime:    time.Now(),
 		quotas:      make(map[string]uint64),

@@ -4,14 +4,14 @@ This document illustrates the internal architecture, state flows, and component 
 
 ## 1. FileServer Component Structure
 
-This diagram outlines the `FileServer` struct and its integration with external handlers (gRPC, Metrics, Callback).
+This diagram outlines the `FileServer` struct and its integration with external handlers (gRPC, Metrics, change streams).
 
 ```mermaid
 graph TD
     subgraph Handlers
         gRPCHandler["gRPC Handler (Register, Upload, List)"]
         MetricsSidecar["HTTP Metrics Sidecar (:9052)"]
-        CBClient["gRPC Callback Client"]
+        CBClient["WatchEvents Streams"]
     end
 
     subgraph Core
@@ -21,7 +21,7 @@ graph TD
         FS --> RD["rootDir (string)"]
         FS --> IM["inodes (map[string]*domain.Inode)"]
         FS --> UM["users (map[string]*domain.FID)"]
-        FS --> SM["sessions (map[string]*clientSession)"]
+        FS --> SM["watchers (map[string]*watcher)"]
         FS --> TM["trashMeta (map[string]trashEntry)"]
         FS --> NID["nextInodeID (uint64)"]
     end
@@ -34,7 +34,7 @@ graph TD
 
     gRPCHandler -->|Executes Methods| FS
     MetricsSidecar -->|Reads| OM
-    FS -->|Sends Invalidations| CBClient
+    FS -->|Queues change notices| CBClient
     FS --> IS
     FS --> QS
     FS --> OM
@@ -50,7 +50,7 @@ sequenceDiagram
     participant Handler as GRPCHandler
     participant FS as FileServer
     participant IS as InodeStore
-    participant CB as CallbackServer
+    participant CB as Watchers
 
     Client->>Handler: UploadFile (Stream)
     Handler->>FS: checkStorageQuotaWithAdditional(user, size)
@@ -133,30 +133,27 @@ graph TD
     L2Pass --> Final
 ```
 
-## 5. Push Invalidation and Session Targeting
+## 5. Change Notices
 
-How the callback system targets active client sessions for cache invalidation.
+How a change reaches the other clients in the same directory. Each stream was opened by its client.
 
 ```mermaid
 sequenceDiagram
     participant FS as FileServer
-    participant SM as SessionMap
-    participant Target as ClientB (Active Session)
-    
-    FS->>SM: snapshotNotifyTargetsForDirLocked()
-    note over SM: Filter: currentDirFID matches target
-    note over SM: Filter: Ignore originUser
-    SM-->>FS: []clientSession targets
-    
-    loop For each target session
-        FS->>Target: Invalidate RPC (Fid, EventType)
-        alt Success
-            Target-->>FS: OK
-            FS->>SM: recordCallbackResult(success=true, resets consecutiveFailures)
-        else Failure (x3)
-            FS->>SM: recordCallbackResult(success=false, increments consecutiveFailures)
-            note over SM: If failures >= 3, delete(session)
-        end
+    participant W as watchers
+    participant H as WatchEvents handler
+    participant B as Client B
+
+    FS->>W: notify(dir, originClientID, event)
+    note over W: Skip clients in other directories
+    note over W: Skip the client that made the change
+    alt buffer has room
+        W->>H: queue event
+        H->>H: Authorize(dir, PermRead)
+        H-->>B: WatchEvent{type, fid}
+    else 256 events waiting
+        W->>H: close the stream
+        note over B: Reconnects and reloads its directory
     end
 ```
 

@@ -6,9 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
 
 func TestFileserverRobustness(t *testing.T) {
@@ -23,7 +21,6 @@ func TestFileserverRobustness(t *testing.T) {
 
 	t.Run("TestOpMetrics", testOpMetrics)
 
-	t.Run("TestCallbackServer", testCallbackServer)
 
 	t.Run("TestQuota", testQuota)
 
@@ -264,96 +261,6 @@ func testOpMetrics(t *testing.T) {
 	}
 }
 
-func testCallbackServer(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	fs, err := NewFileServer("server-1", dir, "ms-addr")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	now := time.Now()
-	
-	// 1. isSessionActiveLocked exactly at 45s TTL boundary
-	session1 := &clientSession{lastSeenAt: now.Add(-activeSessionTTL)}
-	if !fs.isSessionActiveLocked(session1, now) {
-		t.Fatalf("expected session to be active")
-	}
-	
-	// 2. isSessionActiveLocked 1ms past 45s TTL
-	session2 := &clientSession{lastSeenAt: now.Add(-activeSessionTTL - time.Millisecond)}
-	if fs.isSessionActiveLocked(session2, now) {
-		t.Fatalf("expected session to be inactive")
-	}
-
-	// 3. isSessionActiveLocked well within TTL
-	session3 := &clientSession{lastSeenAt: now.Add(-10 * time.Second)}
-	if !fs.isSessionActiveLocked(session3, now) {
-		t.Fatalf("expected session to be active")
-	}
-
-	// 4. RemoveClientSession non-existent user
-	fs.RemoveClientSession("nonexistent") // should not panic
-
-	// 5. UpsertClientSession - create then update
-	fid := &domain.FID{FileServerID: "srv", InodeID: 1}
-	fs.UpsertClientSession("user1", "addr1", fid)
-	
-	fs.mu.Lock()
-	sess, ok := fs.sessions["user1"]
-	fs.mu.Unlock()
-	if !ok {
-		t.Fatalf("expected session for user1 to exist")
-	}
-	if sess.callbackAddress != "addr1" {
-		t.Fatalf("expected addr1, got %s", sess.callbackAddress)
-	}
-	
-	fs.UpsertClientSession("user1", "addr2", nil)
-	fs.mu.Lock()
-	sess = fs.sessions["user1"]
-	fs.mu.Unlock()
-	if sess.callbackAddress != "addr2" {
-		t.Fatalf("expected addr2, got %s", sess.callbackAddress)
-	}
-
-	// 6. TouchClientActivity updates lastSeenAt
-	oldTime := sess.lastSeenAt
-	time.Sleep(10 * time.Millisecond)
-	fs.TouchClientActivity("user1")
-	fs.mu.Lock()
-	sess = fs.sessions["user1"]
-	fs.mu.Unlock()
-	if !sess.lastSeenAt.After(oldTime) {
-		t.Fatalf("expected lastSeenAt to be updated")
-	}
-
-	// 7. TouchClientActivity no-op for non-existent user
-	fs.TouchClientActivity("nonexistent")
-
-	// 8. recordCallbackResult - success resets failure count
-	sess.consecutiveFailures = 2
-	fs.recordCallbackResult("user1", true)
-	fs.mu.Lock()
-	sess = fs.sessions["user1"]
-	fs.mu.Unlock()
-	if sess.consecutiveFailures != 0 {
-		t.Fatalf("expected consecutiveFailures to be 0")
-	}
-
-	// 9. recordCallbackResult - 3 consecutive failures prunes session
-	fs.recordCallbackResult("user1", false)
-	fs.recordCallbackResult("user1", false)
-	fs.recordCallbackResult("user1", false) // 3rd failure
-	
-	fs.mu.Lock()
-	_, ok = fs.sessions["user1"]
-	fs.mu.Unlock()
-	if ok {
-		t.Fatalf("expected session to be pruned")
-	}
-}
-
 func testQuota(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -411,17 +318,6 @@ func testFileServer(t *testing.T) {
 	}
 	if !info.IsDir() {
 		t.Fatalf("expected directory to be created")
-	}
-
-	// 2. Session management
-	fs.UpsertClientSession("user_a", "addr", nil)
-	fs.UpsertClientSession("user_b", "addr", nil)
-	
-	fs.mu.RLock()
-	sessionsCount := len(fs.sessions)
-	fs.mu.RUnlock()
-	if sessionsCount != 2 {
-		t.Fatalf("expected 2 sessions, got %d", sessionsCount)
 	}
 
 	// 3 & 4. checkStorageQuota

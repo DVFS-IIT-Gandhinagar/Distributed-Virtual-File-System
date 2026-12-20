@@ -2,13 +2,11 @@ package client
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	cbpb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/callback"
 	fspb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
@@ -69,130 +67,31 @@ func TestRobustness_ClientNotifyWriter(t *testing.T) {
 }
 
 // =============================================================================
-// 3. Callback Server Invalidate Edge & Handling Tests
+// 3. Change Notice Tests
 // =============================================================================
 
-func TestRobustness_CallbackServerInvalidate_NilRequest(t *testing.T) {
-	s := &callbackServer{client: nil}
-
-	// Nil request
-	resp, err := s.Invalidate(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp == nil || resp.Success {
-		t.Fatalf("expected Success=false for nil request, got %+v", resp)
-	}
-
-	// Request with nil FID
-	resp, err = s.Invalidate(context.Background(), &cbpb.InvalidateRequest{Fid: nil})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if resp == nil || resp.Success {
-		t.Fatalf("expected Success=false for request with nil FID, got %+v", resp)
-	}
-}
-
-func TestRobustness_CallbackServerInvalidate_EventTypesAndNotification(t *testing.T) {
-	cleanupWD := withTempWorkingDir(t)
-	defer cleanupWD()
-
-	h, c, cleanup := setupCacheHandlerTest(t)
-	defer cleanup()
-
+func TestRobustness_HandleEventNotifies(t *testing.T) {
+	c := NewClient("bob", WithInsecure()) // no cache handler attached yet
 	var notifyBuf bytes.Buffer
 	c.SetNotifyWriter(&notifyBuf)
-	c.AttachCacheHandler(h)
+	fid := &fspb.FID{FileServerId: "fs-test", InodeId: 1, GenerationNumber: 1}
 
-	s := &callbackServer{client: c}
-
-	fidProto := &fspb.FID{
-		FileServerId:     "fs-test",
-		InodeId:          100,
-		GenerationNumber: 1,
-	}
-
-	// Test EventType = DirNewFile (2)
-	notifyBuf.Reset()
-	resp, err := s.Invalidate(context.Background(), &cbpb.InvalidateRequest{
-		Fid:        fidProto,
-		NewVersion: callbackEventDirNewFile,
-	})
-	if err != nil || resp == nil || !resp.Success {
-		t.Fatalf("Invalidate DirNewFile failed: resp=%+v, err=%v", resp, err)
-	}
-	if !strings.Contains(notifyBuf.String(), "[NOTIFY]") || !strings.Contains(notifyBuf.String(), "New file uploaded") {
-		t.Fatalf("unexpected notify output: %s", notifyBuf.String())
-	}
-
-	// Test EventType = FileDeleted (3)
-	notifyBuf.Reset()
-	resp, err = s.Invalidate(context.Background(), &cbpb.InvalidateRequest{
-		Fid:        fidProto,
-		NewVersion: callbackEventFileDeleted,
-	})
-	if err != nil || resp == nil || !resp.Success {
-		t.Fatalf("Invalidate FileDeleted failed: resp=%+v, err=%v", resp, err)
-	}
-	if !strings.Contains(notifyBuf.String(), "[NOTIFY]") || !strings.Contains(notifyBuf.String(), "deleted") {
-		t.Fatalf("unexpected notify output: %s", notifyBuf.String())
-	}
-
-	// Test EventType = FileUpdated (1 or 0)
-	notifyBuf.Reset()
-	resp, err = s.Invalidate(context.Background(), &cbpb.InvalidateRequest{
-		Fid:        fidProto,
-		NewVersion: callbackEventFileUpdated,
-	})
-	if err != nil || resp == nil || !resp.Success {
-		t.Fatalf("Invalidate FileUpdated failed: resp=%+v, err=%v", resp, err)
-	}
-	if !strings.Contains(notifyBuf.String(), "[NOTIFY]") || !strings.Contains(notifyBuf.String(), "File updated") {
-		t.Fatalf("unexpected notify output: %s", notifyBuf.String())
-	}
-
-	// Test EventType = 0 (defaults to FileUpdated)
-	notifyBuf.Reset()
-	resp, err = s.Invalidate(context.Background(), &cbpb.InvalidateRequest{
-		Fid:        fidProto,
-		NewVersion: 0,
-	})
-	if err != nil || resp == nil || !resp.Success {
-		t.Fatalf("Invalidate NewVersion=0 failed: resp=%+v, err=%v", resp, err)
-	}
-	if !strings.Contains(notifyBuf.String(), "[NOTIFY]") || !strings.Contains(notifyBuf.String(), "File updated") {
-		t.Fatalf("unexpected notify output: %s", notifyBuf.String())
-	}
-}
-
-func TestRobustness_CallbackServerInvalidate_NilCacheHandler(t *testing.T) {
-	c := NewClient("bob", WithInsecure())
-	var notifyBuf bytes.Buffer
-	c.SetNotifyWriter(&notifyBuf)
-	// client without cache handler
-	s := &callbackServer{client: c}
-
-	fidProto := &fspb.FID{
-		FileServerId:     "fs-test",
-		InodeId:          1,
-		GenerationNumber: 1,
-	}
-
-	// All 3 event types must gracefully handle nil cacheHandler without panic
-	eventTypes := []uint64{callbackEventDirNewFile, callbackEventFileDeleted, callbackEventFileUpdated}
-	for _, ev := range eventTypes {
+	for event, want := range map[fspb.WatchEventType]string{
+		fspb.WatchEventType_WATCH_ENTRY_ADDED:   "New file uploaded",
+		fspb.WatchEventType_WATCH_ENTRY_REMOVED: "deleted",
+		fspb.WatchEventType_WATCH_FILE_UPDATED:  "File updated",
+	} {
 		notifyBuf.Reset()
-		resp, err := s.Invalidate(context.Background(), &cbpb.InvalidateRequest{
-			Fid:        fidProto,
-			NewVersion: ev,
-		})
-		if err != nil || resp == nil || !resp.Success {
-			t.Fatalf("Invalidate event %d failed with nil cacheHandler: resp=%+v, err=%v", ev, resp, err)
+		c.handleEvent(&fspb.WatchEvent{Type: event, Fid: fid})
+		if got := notifyBuf.String(); !strings.Contains(got, "[NOTIFY]") || !strings.Contains(got, want) {
+			t.Fatalf("event %v: unexpected notice %q", event, got)
 		}
-		if notifyBuf.Len() == 0 {
-			t.Fatalf("expected notification message for event %d", ev)
-		}
+	}
+
+	notifyBuf.Reset()
+	c.handleEvent(&fspb.WatchEvent{Type: fspb.WatchEventType_WATCH_FILE_UPDATED}) // no FID
+	if notifyBuf.Len() != 0 {
+		t.Fatalf("event without a FID printed %q", notifyBuf.String())
 	}
 }
 
@@ -391,7 +290,7 @@ func TestRobustness_ClientDisconnectAndDownloadFile(t *testing.T) {
 		t.Fatalf("unexpected content: %q", string(content))
 	}
 
-	// Test Disconnect gracefully closes connection and stops callback server
+	// Test Disconnect gracefully closes connection and stops the change stream
 	c.Disconnect()
 	if c.grpcConn != nil {
 		t.Fatalf("expected grpcConn to be nil after Disconnect")

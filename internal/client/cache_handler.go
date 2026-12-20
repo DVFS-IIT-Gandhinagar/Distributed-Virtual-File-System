@@ -45,6 +45,8 @@ func NewCacheHandler(c *Client, rootFID *domain.FID) *CacheHandler {
 		parent:   nil, // root's parent is nil,
 	}
 
+	c.takeStale() // the listing below covers everything reported so far
+
 	// get user root and files/dir in the root from server and populate the cache
 	files, err := c.ListFiles()
 	if err != nil {
@@ -69,18 +71,29 @@ func NewCacheHandler(c *Client, rootFID *domain.FID) *CacheHandler {
 	}
 }
 
-// applyInvalidations brings the cache up to date with the callbacks received since the last command.
+// applyInvalidations brings the cache up to date before a command uses it. While the change
+// stream is open, only what the fileserver reported is stale. Otherwise anything may be, so
+// the directory is loaded again.
 func (c *CacheHandler) applyInvalidations() {
-	fids := c.client.takeInvalidations()
+	if c.client == nil || c.client.serverConn == nil {
+		return // not connected, so there is nothing to compare with
+	}
+	fids, all := c.client.takeStale()
+	if all {
+		if err := c.reloadCurrentDir(); err != nil {
+			c.client.markStale(true)
+		}
+		return
+	}
 	if len(fids) == 0 {
 		return
 	}
 	for _, fid := range fids {
 		c.InvalidateFileByFID(fid)
 	}
-	// Callbacks are only sent for the current directory, so one listing covers them all.
+	// Notices are only sent for the current directory, so one listing covers them all.
 	if err := c.populateCurrentDirCache(); err != nil {
-		c.client.queueInvalidations(fids...) // still stale, try again on the next command
+		c.client.markStale(false, fids...) // still stale, try again on the next command
 	}
 }
 
@@ -96,7 +109,7 @@ func dropContent(node *CNode) {
 }
 
 // reloadCurrentDir re-lists the current directory and drops its cached content. Changes made
-// while the user was elsewhere, or whose callback was lost, were never announced.
+// while the user was elsewhere, or while the change stream was down, were never announced.
 func (c *CacheHandler) reloadCurrentDir() error {
 	for _, child := range c.curr.children {
 		dropContent(child)
@@ -347,7 +360,7 @@ func (c *CacheHandler) Refresh() error {
 		return fmt.Errorf("cache handler is not initialized")
 	}
 
-	// 1. Re-register session with fileserver (restores callbacks & validates root FID)
+	// 1. Re-register session with fileserver (restores the login & validates root FID)
 	if c.client != nil {
 		if err := c.client.ReRegister(); err != nil {
 			log.Printf("Warning: failed to re-register with server during refresh: %v", err)

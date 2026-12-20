@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,38 +34,6 @@ func NewGRPCHandler(fileServer *FileServer) *GRPCHandler {
 	return &GRPCHandler{
 		fileServer: fileServer,
 	}
-}
-
-func normalizeCallbackAddress(ctx context.Context, callbackAddress string) string {
-	if callbackAddress == "" {
-		return ""
-	}
-
-	host, port, err := net.SplitHostPort(callbackAddress)
-	if err != nil {
-		return callbackAddress
-	}
-
-	peerInfo, ok := peer.FromContext(ctx)
-	if !ok || peerInfo == nil || peerInfo.Addr == nil {
-		return callbackAddress
-	}
-
-	remoteHost, _, err := net.SplitHostPort(peerInfo.Addr.String())
-	if err != nil {
-		remoteHost = peerInfo.Addr.String()
-	}
-
-	if remoteHost == "" {
-		return callbackAddress
-	}
-
-	parsedHost := net.ParseIP(host)
-	if host == "" || strings.EqualFold(host, "localhost") || host == "0.0.0.0" || host == "::" || host == "::1" || (parsedHost != nil && parsedHost.IsLoopback()) {
-		return net.JoinHostPort(remoteHost, port)
-	}
-
-	return callbackAddress
 }
 
 // RegisterClient handles client registration and returns user root FID
@@ -136,12 +103,6 @@ func (h *GRPCHandler) RegisterClient(ctx context.Context, req *pb.RegisterClient
 	}
 	h.fileServer.mu.RUnlock()
 
-	normalizedCallbackAddress := normalizeCallbackAddress(ctx, req.CallbackAddress)
-	if normalizedCallbackAddress != req.CallbackAddress {
-		log.Printf("RegisterClient: normalized callback address for user=%s from %s to %s", req.Username, req.CallbackAddress, normalizedCallbackAddress)
-	}
-	h.fileServer.UpsertClientSession(req.Username, normalizedCallbackAddress, rootFID)
-
 	// Mint Server Session Token (SST) and record session in SessionStore
 	var sessionToken string
 	var expiresAt int64
@@ -158,7 +119,6 @@ func (h *GRPCHandler) RegisterClient(ctx context.Context, req *pb.RegisterClient
 				req.Username,
 				req.ClientId,
 				peerAddr,
-				normalizedCallbackAddress,
 				rootFID.String(),
 				absExp,
 			)
@@ -188,7 +148,7 @@ func (h *GRPCHandler) UnregisterClient(ctx context.Context, req *pb.UnregisterCl
 	}
 
 	log.Printf("UnregisterClient: user '%s' disconnected (clientId: %s)", req.Username, req.ClientId)
-	h.fileServer.RemoveClientSession(req.Username)
+	h.fileServer.closeWatcher(req.ClientId, req.Username)
 	if store := h.fileServer.SessionStore(); store != nil && req.ClientId != "" {
 		_ = store.RevokeByClientID(req.ClientId)
 	}
@@ -406,12 +366,8 @@ func (h *GRPCHandler) ChangeDir(ctx context.Context, req *pb.ChangeDirRequest) (
 		}, nil
 	}
 
-	// Several users can have the same root open, so move only the caller when it is known.
-	if sess, ok := session.FromContext(ctx); ok && sess != nil && sess.Username != "" {
-		h.fileServer.TrackClientDir(sess.Username, sess.CallbackAddr, root_fid, new_fid)
-	} else {
-		h.fileServer.TouchClientActivityByRootFID(root_fid)
-		h.fileServer.UpdateClientCurrentDirByRootFID(root_fid, new_fid)
+	if !req.ResolveOnly {
+		h.fileServer.moveWatcher(clientIDFromContext(ctx), new_fid)
 	}
 
 	log.Printf("ChangeDir: success - changed Dir to %v", fid)
@@ -548,9 +504,7 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	}
 
 	log.Printf("CreateFile: success - created %s with FID %s", req.Name, fid.String())
-	// Not effectiveUser: without a session it is the folder's owner, who may not be the creator.
-	creator, _ := session.UsernameFromContext(ctx)
-	h.fileServer.NotifyNewFileInDir(parentFID, req.Name, creator)
+	h.fileServer.notifyEntryAdded(parentFID, clientIDFromContext(ctx))
 
 	return &pb.CreateFileResponse{
 		Success: true,
@@ -559,7 +513,7 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 }
 
 // cleanupFailedUpload removes a partially uploaded file if an upload fails mid-stream or exceeds quota.
-func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, user string) {
+func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name, user, originClientID string) {
 	if parentFID == nil || name == "" {
 		return
 	}
@@ -577,7 +531,7 @@ func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, us
 
 	log.Printf("[FILESERVER] Scrapping partially uploaded file '%s' (FID: %s) for user '%s'", name, childInode.FID.String(), user)
 	if err := h.fileServer.DeleteFile(childInode.FID, user, false); err == nil {
-		h.fileServer.NotifyFileDeletedInDir(parentFID, name, user) // CreateFile already announced it
+		h.fileServer.notifyEntryRemoved(parentFID, originClientID) // CreateFile already announced it
 	}
 }
 
@@ -595,6 +549,7 @@ func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 	var ogHash string
 	var chunkCount int
 	var uploadUser string
+	origin := clientIDFromContext(stream.Context())
 
 	// receive in chunks
 	for {
@@ -618,7 +573,7 @@ func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 				log.Printf("UploadFile: file %s has been modified, new hash %s is different from original hash %s", name, newHash, ogHash)
 			}
 
-			h.fileServer.NotifyFileUpdated(parentFID, name, uploadUser)
+			h.fileServer.notifyFileUpdated(parentFID, name, origin)
 
 			return stream.SendAndClose(&pb.UploadFileResponse{
 				Success: true,
@@ -628,7 +583,7 @@ func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 			opErr = err
 			if !first && name != "" && parentFID != nil {
 				log.Printf("UploadFile: stream error on file %s: %v. Scrapping partial file.", name, err)
-				h.cleanupFailedUpload(parentFID, name, uploadUser)
+				h.cleanupFailedUpload(parentFID, name, uploadUser, origin)
 			}
 			return err
 		}
@@ -643,7 +598,6 @@ func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 
 		if req.User != "" {
 			uploadUser = req.User
-			h.fileServer.TouchClientActivity(uploadUser)
 		}
 
 		parentFID = domain.FIDFromProto(req.ParentFid)
@@ -683,7 +637,7 @@ func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 		if err != nil {
 			opErr = err
 			log.Printf("UploadFile: write error on file %s: %v. Scrapping partial file.", name, err)
-			h.cleanupFailedUpload(parentFID, name, uploadUser)
+			h.cleanupFailedUpload(parentFID, name, uploadUser, origin)
 			return stream.SendAndClose(&pb.UploadFileResponse{
 				Success: false,
 				Error:   err.Error(),
@@ -871,7 +825,7 @@ func (h *GRPCHandler) WriteFile(ctx context.Context, req *pb.WriteFileRequest) (
 	}
 
 	bytesWritten = uint64(len(req.Data))
-	h.fileServer.NotifyFileUpdated(parentFID, req.Name, "")
+	h.fileServer.notifyFileUpdated(parentFID, req.Name, clientIDFromContext(ctx))
 
 	return &pb.WriteFileResponse{
 		Success: true,
@@ -924,8 +878,7 @@ func (h *GRPCHandler) DeleteFile(ctx context.Context, req *pb.DeleteFileRequest)
 		}, nil
 	}
 
-	// Capture parent directory and name before deletion for callbacks.
-	parentFIDForNotify, deletedName := h.fileServer.parentAndName(fid)
+	parentFID := h.fileServer.parentFID(fid) // gone once the file is deleted
 
 	// Get recursive flag from request (defaults to false for safety)
 	recursive := req.Recursive
@@ -941,7 +894,7 @@ func (h *GRPCHandler) DeleteFile(ctx context.Context, req *pb.DeleteFileRequest)
 		}, nil
 	}
 
-	h.fileServer.NotifyFileDeletedInDir(parentFIDForNotify, deletedName, effectiveUser)
+	h.fileServer.notifyEntryRemoved(parentFID, clientIDFromContext(ctx))
 
 	log.Printf("DeleteFile: success for FID %s", fid.String())
 	return &pb.DeleteFileResponse{
@@ -983,7 +936,7 @@ func (h *GRPCHandler) TrashFile(ctx context.Context, req *pb.TrashFileRequest) (
 		return &pb.TrashFileResponse{Success: false, Error: "user is required"}, nil
 	}
 
-	parentFID, name := h.fileServer.parentAndName(fid) // before it moves to .trash
+	parentFID := h.fileServer.parentFID(fid) // before it moves to .trash
 
 	trashedName, err := h.fileServer.TrashFile(fid, effectiveUser, req.Recursive)
 	if err != nil {
@@ -992,7 +945,7 @@ func (h *GRPCHandler) TrashFile(ctx context.Context, req *pb.TrashFileRequest) (
 		return &pb.TrashFileResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	h.fileServer.NotifyFileDeletedInDir(parentFID, name, effectiveUser)
+	h.fileServer.notifyEntryRemoved(parentFID, clientIDFromContext(ctx))
 
 	return &pb.TrashFileResponse{Success: true, TrashedName: trashedName}, nil
 }
@@ -1041,8 +994,7 @@ func (h *GRPCHandler) RestoreFile(ctx context.Context, req *pb.RestoreFileReques
 		return &pb.RestoreFileResponse{Success: false, Error: err.Error()}, nil
 	}
 
-	parentFID, _ := h.fileServer.parentAndName(fid)
-	h.fileServer.NotifyNewFileInDir(parentFID, restoredName, req.Username)
+	h.fileServer.notifyEntryAdded(h.fileServer.parentFID(fid), clientIDFromContext(ctx))
 
 	return &pb.RestoreFileResponse{Success: true, RestoredName: restoredName}, nil
 }

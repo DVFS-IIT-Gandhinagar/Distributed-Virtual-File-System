@@ -67,7 +67,6 @@ func (s *Store) CreateSession(
 	username string,
 	clientID string,
 	peerAddr string,
-	callbackAddr string,
 	rootFID string,
 	absoluteExp time.Time,
 ) (*Session, error) {
@@ -115,7 +114,6 @@ func (s *Store) CreateSession(
 		Username:     username,
 		ClientID:     clientID,
 		ClientIP:     peerIP,
-		CallbackAddr: callbackAddr,
 		RootFID:      rootFID,
 		CreatedAt:    now,
 		LastSeenAt:   now,
@@ -186,6 +184,20 @@ func (s *Store) GetSessionByClientID(clientID string) (*Session, bool) {
 		return nil, false
 	}
 	return sess, true
+}
+
+// KeepAlive resets the idle timeout of a client that still has its change stream open.
+// It returns false once the session is gone or has reached its absolute expiry.
+func (s *Store) KeepAlive(clientID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[s.clientIndex[clientID]]
+	now := time.Now()
+	if !ok || sess.IsExpired(now, s.idleTTL) {
+		return false
+	}
+	sess.Touch(now)
+	return true
 }
 
 // RevokeSession explicitly terminates an active session given its raw SST.

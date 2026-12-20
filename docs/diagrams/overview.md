@@ -31,7 +31,7 @@ graph TB
     CLI -->|"1. Discover Roots & Routing (mTLS 1.3)"| MDS
     CLI -->|"2. Direct File Streaming & ACL Checks (mTLS 1.3)"| FS
     FS -->|"Heartbeat & Registration (mTLS 1.3)"| MDS
-    FS -->|"Push Invalidation Callbacks"| CLI
+    FS -->|"Change Notices (stream opened by client)"| CLI
     ADMIN -->|"Scrape Telemetry (HTTP :9052)"| FS
     ADMIN -->|"Remote Host Management (SSH :22)"| FS
     ADMIN -.->|"Reads State Snapshot"| MDS
@@ -57,7 +57,7 @@ graph TD
     subgraph Clients["DVFS Client Application"]
         CR["Client REPL Shell"]
         CC["CNode Cache Tree (.cache/UUID)"]
-        CL["Callback Listener (ephemeral port)"]
+        CL["Change Stream (WatchEvents)"]
 
         CR <-->|"Instant Cache Hits / Navigation"| CC
         CL -->|"Evicts Stale Entries"| CC
@@ -77,12 +77,12 @@ graph TD
         FI[("Persistent InodeStore (.dvfs_inodes_index.json)")]
         FQ[("QuotaStore (quota_config.json)")]
         FM["HTTP Metrics Sidecar (:9052)"]
-        FC["Callback Invalidation Sender"]
+        FC["Change Notice Streams"]
         FHOST["Host Daemon Environment (sshd :22, systemd)"]
 
         FG <-->|"Path to Inode ID Resolution"| FI
         FG <-->|"Soft/Hard Quota and 20 GiB Buffer"| FQ
-        FG -->|"Trigger Cache Invalidation Events"| FC
+        FG -->|"Queue Change Notices"| FC
         FG -.->|"Expose Latencies and IOPS"| FM
     end
 
@@ -130,7 +130,7 @@ sequenceDiagram
     participant FileServer
     participant InodeStore
     participant QuotaStore
-    participant CallbackSender
+    participant Watchers
     participant PeerClient
 
     User->>DVFSClient: upload ./bigfile.pdf
@@ -144,8 +144,8 @@ sequenceDiagram
     end
     DVFSClient->>FileServer: send EOF
     FileServer->>FileServer: SHA256 verify, update inode size
-    FileServer->>CallbackSender: notifyNewFileInDir (event 2)
-    CallbackSender->>PeerClient: Invalidate{new_version=2}
+    FileServer->>Watchers: notifyFileUpdated
+    Watchers-->>PeerClient: WatchEvent{FILE_UPDATED}
     FileServer->>DVFSClient: UploadFileResponse{success:true}
 ```
 
@@ -188,7 +188,7 @@ sequenceDiagram
 | Admin Console | FileServer | HTTP | None (internal sidecar) | Scrape `/metrics` for telemetry |
 | Admin Console | FileServer | SSH | SSH Keys / scoped sudoers | Remote command orchestration |
 | Admin Console | MetaServer | MongoDB | FS Permissions | Reads the shared `dvfs` database |
-| FileServer | Client | mTLS gRPC | Zero-Trust Root CA | Push Invalidation callbacks |
+| Client | FileServer | mTLS gRPC | Zero-Trust Root CA | `WatchEvents` stream for change notices |
 
 ## 5. Deployment Topology on IITGN Cluster
 

@@ -3,6 +3,7 @@ package fileserver
 import (
 	"bufio"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,14 +71,14 @@ func (fs *FileServer) CollectMetrics() Metrics {
 		}
 	}
 
-	now := time.Now()
 	activeUsers := make([]string, 0)
-	for username, sess := range fs.sessions {
-		if fs.isSessionActiveLocked(sess, now) {
-			activeUsers = append(activeUsers, username)
+	for _, w := range fs.watchers {
+		if !slices.Contains(activeUsers, w.username) {
+			activeUsers = append(activeUsers, w.username)
 		}
 	}
-	activeConns := len(activeUsers)
+	slices.Sort(activeUsers)
+	activeConns := len(fs.watchers) // one per running client
 	usersAssigned := len(fs.users)
 	rootDir := fs.rootDir
 	startTime := fs.startTime

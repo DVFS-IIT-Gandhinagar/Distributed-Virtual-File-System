@@ -56,12 +56,13 @@ In `internal/fileserver/inodestore.go`, every FileServer root maintains a persis
 - **Thread Safety**: All InodeStore operations are synchronized with a dedicated `sync.Mutex`.
 - **Atomic Commits**: Saved via write-to-temp and atomic `os.Rename`.
 
-#### Client Session Restoration (`ReRegister`)
-When a FileServer crashes and restarts, its volatile in-memory client registrations and callback channels are erased. Rather than forcing clients to terminate and relaunch:
-1. When a client executes `refresh` (or on subsequent directory access), `CacheHandler.Refresh()` invokes `Client.ReRegister()`.
-2. The client re-sends `RegisterClient` RPC with its active `ClientID`, `CallbackAddress`, `Username`, `RootUser`, and `RootPath`.
-3. The restarted FileServer re-establishes the callback session and returns its root FID.
-4. The client validates that the root FID returned matches its cached root FID (ensured by `.dvfs_inodes_index.json`), seamlessly restoring push invalidations.
+#### Client Session Restoration
+When a FileServer crashes and restarts, its in-memory logins and change streams are gone. Open clients recover by themselves:
+1. The client's change stream breaks. Until it is back, `ls` and `read` ask the FileServer every time.
+2. The client retries in the background, at most 10 seconds apart. When the restarted FileServer rejects the old login, the client sends `RegisterClient` again with the same `ClientID`.
+3. The stream reopens for the directory the user is in, and the next command reloads that directory. FIDs are unchanged thanks to `.dvfs_inodes_index.json`.
+
+If the sign-in token has expired by then, the user has to restart the client and sign in again. `refresh` also registers again immediately.
 
 ### 2.2 MetaServer State Recovery (MongoDB)
 
@@ -293,7 +294,7 @@ dvfs> ls
 
 #### Expected Verification Results
 1. **No Stale FID Cache Wipeout**: `ls` displays `projects` and `report.pdf` immediately without returning an empty directory.
-2. **Session Re-Registration**: The client calls `ReRegister()` behind the scenes, restoring push invalidation callbacks on the restarted FileServer.
+2. **Session Re-Registration**: The client calls `ReRegister()` behind the scenes, and the change stream reopens on the restarted FileServer.
 3. **Index Stability**: Verify `.dvfs_inodes_index.json` in the FileServer `-data` root retains the exact same inode IDs for existing paths without reallocation.
 
 ---
