@@ -544,7 +544,9 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 
 	log.Printf("CreateFile: success - created %s with FID %s", req.Name, fid.String())
 	if fileType == domain.InodeTypeFile {
-		h.fileServer.NotifyNewFileInDir(parentFID, req.Name, "")
+		// Not effectiveUser: without a session it is the folder's owner, who may not be the creator.
+		creator, _ := session.UsernameFromContext(ctx)
+		h.fileServer.NotifyNewFileInDir(parentFID, req.Name, creator)
 	}
 
 	return &pb.CreateFileResponse{
