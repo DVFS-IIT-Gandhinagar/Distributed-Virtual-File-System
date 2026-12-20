@@ -112,7 +112,7 @@ func GetServerAuthInterceptor() grpc.UnaryServerInterceptor {
 					claims, gErr := auth.VerifyToken(ctx, rawToken, "", cfg.ClientID)
 					if gErr == nil && claims != nil {
 						ctx = context.WithValue(ctx, authContextKey{}, claims.Email)
-						newSess, _ := store.CreateSession(rawToken, claims.Email, "", peerIP, "", "", time.Now().Add(1*time.Hour))
+						newSess, _ := store.CreateSession(rawToken, claims.Email, "", peerIP, "", time.Now().Add(1*time.Hour))
 						if newSess != nil {
 							ctx = session.WithSession(ctx, newSess)
 						}
@@ -169,7 +169,7 @@ func GetServerStreamAuthInterceptor() grpc.StreamServerInterceptor {
 					claims, gErr := auth.VerifyToken(ctx, rawToken, "", cfg.ClientID)
 					if gErr == nil && claims != nil {
 						ctx = context.WithValue(ctx, authContextKey{}, claims.Email)
-						newSess, _ := store.CreateSession(rawToken, claims.Email, "", peerIP, "", "", time.Now().Add(1*time.Hour))
+						newSess, _ := store.CreateSession(rawToken, claims.Email, "", peerIP, "", time.Now().Add(1*time.Hour))
 						if newSess != nil {
 							ctx = session.WithSession(ctx, newSess)
 						}

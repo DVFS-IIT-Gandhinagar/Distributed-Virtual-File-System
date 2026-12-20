@@ -164,6 +164,7 @@ message ChangeDirRequest {
   FID fid = 1;
   FID root_fid = 2;
   string path = 3;
+  bool resolve_only = 4; // look the path up without moving the client there
 }
 
 message ChangeDirResponse {
@@ -249,7 +250,8 @@ message UnshareResponse {
 
 message RegisterClientRequest {
   string client_id = 1;
-  string callback_address = 2; // host:port for callbacks
+  reserved 2;
+  reserved "callback_address";
   string username = 3; // username for access control
   string root_user = 4; // root user
   string root_path = 5; // path of the root
@@ -283,6 +285,25 @@ message UnregisterClientResponse {
   string error = 2;
 }
 
+// WatchEvents is a long-lived stream that the client opens and the fileserver pushes
+// change notices down. The client dials out, so NAT and client firewalls do not block it.
+message WatchEventsRequest {
+  string username = 1; // used only when the server runs without authentication
+  FID current_dir = 2; // directory to report changes for; ChangeDir moves it
+}
+
+enum WatchEventType {
+  WATCH_READY = 0; // sent once, when the stream is registered
+  WATCH_FILE_UPDATED = 1;
+  WATCH_ENTRY_ADDED = 2;
+  WATCH_ENTRY_REMOVED = 3;
+}
+
+message WatchEvent {
+  WatchEventType type = 1;
+  FID fid = 2; // the changed file for FILE_UPDATED, otherwise the directory
+}
+
 // FileServer service
 service FileServer {
   rpc RegisterClient(RegisterClientRequest) returns (RegisterClientResponse);
@@ -306,6 +327,7 @@ service FileServer {
   rpc Share(ShareRequest) returns (ShareResponse);
   rpc Unshare(UnshareRequest) returns (UnshareResponse);
   rpc SetQuota(SetQuotaRequest) returns (SetQuotaResponse);
+  rpc WatchEvents(WatchEventsRequest) returns (stream WatchEvent);
 }
 
 // To build these run: make proto

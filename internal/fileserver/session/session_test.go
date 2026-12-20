@@ -49,7 +49,7 @@ func TestSessionStore_CreateAndValidate(t *testing.T) {
 	peerIP := "192.168.1.50:54321"
 	absExp := time.Now().Add(1 * time.Hour)
 
-	sess, err := store.CreateSession(sst, user, clientID, peerIP, "127.0.0.1:4000", "root-fid-1", absExp)
+	sess, err := store.CreateSession(sst, user, clientID, peerIP, "root-fid-1", absExp)
 	if err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestSessionStore_IdleTimeout(t *testing.T) {
 	defer store.Close()
 
 	sst, _ := GenerateSST()
-	_, err := store.CreateSession(sst, "bob@gmail.com", "bob-1", "127.0.0.1:1111", "", "fid-1", time.Now().Add(1*time.Hour))
+	_, err := store.CreateSession(sst, "bob@gmail.com", "bob-1", "127.0.0.1:1111", "fid-1", time.Now().Add(1*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestSessionStore_AbsoluteExpiryCeiling(t *testing.T) {
 
 	sst, _ := GenerateSST()
 	absExp := time.Now().Add(50 * time.Millisecond)
-	_, err := store.CreateSession(sst, "carol@gmail.com", "carol-1", "127.0.0.1:2222", "", "fid-1", absExp)
+	_, err := store.CreateSession(sst, "carol@gmail.com", "carol-1", "127.0.0.1:2222", "fid-1", absExp)
 	if err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestSessionStore_PerUserLimitAndEviction(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		sst, _ := GenerateSST()
 		tokens[i] = sst
-		_, err := store.CreateSession(sst, user, "", "127.0.0.1:3333", "", "fid-1", time.Now().Add(1*time.Hour))
+		_, err := store.CreateSession(sst, user, "", "127.0.0.1:3333", "fid-1", time.Now().Add(1*time.Hour))
 		if err != nil {
 			t.Fatalf("CreateSession %d failed: %v", i, err)
 		}
@@ -164,7 +164,7 @@ func TestSessionStore_Revocation(t *testing.T) {
 
 	sst, _ := GenerateSST()
 	clientID := "client-xyz"
-	_, err := store.CreateSession(sst, "eve@gmail.com", clientID, "127.0.0.1:4444", "", "fid-1", time.Now().Add(1*time.Hour))
+	_, err := store.CreateSession(sst, "eve@gmail.com", clientID, "127.0.0.1:4444", "fid-1", time.Now().Add(1*time.Hour))
 	if err != nil {
 		t.Fatalf("CreateSession failed: %v", err)
 	}

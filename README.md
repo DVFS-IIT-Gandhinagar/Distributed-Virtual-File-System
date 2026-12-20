@@ -39,8 +39,8 @@ An Andrew File System (AFS)-inspired, high-performance distributed virtual file 
 | - Metrics HTTP (:9052)  |                         | - Metrics HTTP (:9053)  |
 +------------+------------+                         +------------+------------+
              ^                                                   ^
-             |                 Push Invalidation                 |
-             |                 Callbacks                         |
+             |              Change notices, over a               |
+             |            stream the client opens                |
              |                                                   |
              +--------------------------+------------------------+
                                         |
@@ -58,7 +58,7 @@ An Andrew File System (AFS)-inspired, high-performance distributed virtual file 
 ## 2. Core Highlights
 
 - **Multi-Root Virtual Namespace**: Users interact with a private home root (`mydrive`) and cluster-shared roots (`[owner]: [folder]`) presented via an interactive root menu (`GetRoots`). Navigating `cd ..` from the top level of any root returns cleanly to root selection.
-- **Whole-File Caching & Push Callbacks**: AFS-style local UUID caching with zero-network reads on cache hits. Authoritative FileServers push gRPC `Invalidate` callbacks directly to connected clients upon file modification or deletion.
+- **Whole-File Caching & Change Notices**: AFS-style local UUID caching with zero-network reads on cache hits. Each client keeps a stream open to its FileServer, which reports changes over it, so notices also reach clients behind NAT or a firewall.
 - **Authoritative Storage & Advisory Indexing**: FileServers manage physical disk I/O, enforce ACLs, allocate logical Inode IDs, and execute atomic operations. The MetaServer coordinates cluster routing and indexes shared directories.
 - **Zero-Trust PKI & Dynamic Discovery**: Inter-node communication is strictly encrypted with mutual TLS 1.3 using an air-gapped Root CA. Node certificates use DNS SANs (`dvfs1`–`dvfs9`), decoupling TLS verification from dynamic campus DHCP IP addresses via Tailscale and GitHub Gist.
 - **Soft Deletion Recycle Bin**: `trash` moves files and directories into a hidden `.trash/` container with automatic collision suffixing (`file__<inodeID>`). `restore` reinstates files to their original parent (falling back to user root if the parent was deleted).
@@ -117,7 +117,7 @@ The complete documentation is organized into modular guides:
 | [**Setup & Deployment Guide**](docs/setup.md) | Complete multi-node cluster deployment runbook for Raspberry Pis, Linux servers, systemd daemons, and development hosts. |
 | [**System & Hosting Architecture**](docs/architecture.md) | Inode data structures, FID identity, AFS workflows, 18 architectural design decisions, and IITGN campus workarounds (Fortinet, Gist, SANs). |
 | [**Client CLI Reference**](docs/client_cli.md) | Full syntax, flags, examples, and behavior for all 20 terminal shell commands. |
-| [**Client Caching & Push Callbacks**](docs/features/caching.md) | In-memory CNode tree, UUID cache files, push invalidations, and readline prompt protection. |
+| [**Client Caching & Change Notices**](docs/features/caching.md) | In-memory CNode tree, UUID cache files, change notices, reconnecting, and readline prompt protection. |
 | [**Sharing & Access Control Lists**](docs/features/sharing_acls.md) | Authoritative ACL propagation (DFS), `RootShare` protocol, and formal security invariants. |
 | [**Crash Recovery & Inode Persistence**](docs/features/crash_recovery.md) | Persistent InodeStore (`.dvfs_inodes_index.json`), MetaServer state snapshots, heartbeat isolation, and 4-terminal runbooks. |
 | [**Recycle Bin & Trash Subsystem**](docs/features/trash.md) | Two-tier deletion safety, collision-safe renaming, metadata fallback, and 9-case test runbook. |
@@ -136,15 +136,14 @@ The complete documentation is organized into modular guides:
 .
 ├── api/                   # Protocol Buffer definitions and generated gRPC stubs
 │   ├── fileserver/        # FileServer service & streaming RPCs
-│   ├── metaserver/        # MetaServer routing & advisory RPCs
-│   └── callback/          # Client push invalidation callback RPCs
+│   └── metaserver/        # MetaServer routing & advisory RPCs
 ├── cmd/                   # Application entry points
 │   ├── client/            # Interactive Cobra CLI REPL & cache engine
 │   ├── fileserver/        # Authoritative storage daemon & metrics sidecar
 │   ├── metaserver/        # Coordinator & liveness tracking daemon
 │   └── admin/             # Centralized admin console server & React SPA
 ├── internal/              # Core business logic and shared domain packages
-│   ├── client/            # CNode tree, cache handler, callback listener
+│   ├── client/            # CNode tree, cache handler, change stream
 │   ├── fileserver/        # InodeStore, ACL enforcement, chunk streaming, trash
 │   ├── metaserver/        # Advisory index, state snapshotting, heartbeat monitor
 │   ├── admin/             # Telemetry poller, alert engine, SSH orchestrator

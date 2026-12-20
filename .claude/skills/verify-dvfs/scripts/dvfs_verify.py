@@ -455,6 +455,13 @@ class Pty:
         with self.lock:
             return self.screen.top + self.screen.y
 
+    def listening(self):
+        """TCP ports this process accepts connections on."""
+        cmd = ["netstat", "-ano", "-p", "TCP"] if WIN else ["ss", "-Hltnp"]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+        mine = rf"LISTENING\s+{self.p.pid}\s*$" if WIN else rf"\bpid={self.p.pid}\b"
+        return {int(re.search(r":(\d+)\s", line)[1]) for line in out.splitlines() if re.search(mine, line)}
+
     def kill(self):
         if WIN:
             self.p.close(force=True)
@@ -711,13 +718,14 @@ def j_invalidation(p):
         a.run("upload late.txt", r"uploaded successfully")
         p.check("an idle grantee is still told", b.expect(r"\[NOTIFY\] New file uploaded[^\n]*"))
         p.check("ls shows the late file", "late.txt" in b.run("ls"))
+        p.check("the client listens on no port but the sign-in one", not (ports := b.pty.listening() - {38485}), ports)
         # By now bob has been told about both uploads, so alice's own notice would have arrived too.
         p.check("the uploader is not told about their own uploads", "[NOTIFY]" not in a.pty.text(), a.pty.text())
 
 
 def j_restart(p):
     with p.client("bob") as b, p.client("alice") as a:
-        b.login()
+        b_roots = b.login()
         a.open(a.login())
         for d in ("kept", "revoked"):
             a.run(f"mkdir {d}", r"created successfully")
@@ -737,11 +745,21 @@ def j_restart(p):
         p.check("a new process is serving", p.run["procs"]["metaserver"]["pid"] != old)
         rec = re.search(r"Recovered state: .*", log_text(p.run, "metaserver")[mark:])
         p.check("state was hydrated from mongo", rec and re.search(r" users=[1-9]", rec[0]), rec and rec[0])
-    # Only a restarted fileserver registers again and republishes shares from its ACLs.
-    mark = len(log_text(p.run, "metaserver"))
-    stop_proc(p.run, "fileserver")
-    start_proc(p.run, "fileserver")
-    wait_for("fs1 to register again", lambda: "FS registered successfully" in log_text(p.run, "metaserver")[mark:])
+        # Only a restarted fileserver registers again and republishes shares from its ACLs.
+        mark = len(log_text(p.run, "metaserver"))
+        b.open(b_roots)
+        b.open(b.leave_root(), "kept", a.user)
+        a.run("cd kept")
+        stop_proc(p.run, "fileserver")
+        p.check("an open client says its live updates stopped", b.expect(r"\[NOTIFY\] Live updates are paused[^\n]*"))
+        start_proc(p.run, "fileserver")
+        wait_for("fs1 to register again", lambda: "FS registered successfully" in log_text(p.run, "metaserver")[mark:])
+        for c in (a, b):
+            c.expect(r"\[NOTIFY\] Live updates are back[^\n]*", 40)
+        (a.cwd / "after.txt").write_text("after the restart")
+        a.run("upload after.txt", r"uploaded successfully")
+        p.check("notices work again without a refresh", b.expect(r"\[NOTIFY\] New file uploaded[^\n]*"))
+        p.check("ls works again without a refresh", "after.txt" in b.run("ls"))
     with p.client("bob") as b, p.client("alice") as a2:
         a2.open(a2.login())
         p.check("files survive the restart", "during.txt" in a2.run("ls"))

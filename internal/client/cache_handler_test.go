@@ -88,9 +88,8 @@ func TestCacheHandlerReadFileMissThenHit(t *testing.T) {
 	h, c, cleanup := setupCacheHandlerTest(t)
 	defer cleanup()
 
-	// Without its callback the change below stays unannounced, so only a cache hit returns the old content.
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	// The change below stays unannounced, so only a cache hit returns the old content.
+	muteWatch(c)
 
 	firstRead, err := h.ReadFile("notes.txt")
 	if err != nil {

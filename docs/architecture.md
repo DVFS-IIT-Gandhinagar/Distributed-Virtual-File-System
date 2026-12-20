@@ -35,7 +35,7 @@ graph TB
         FS1["FileServer fs1\ninternal/fileserver/fileserver.go"]
         FSH1["gRPC Handler & Streaming I/O"]
         MET1["Metrics Sidecar HTTP (:9052)"]
-        CBS1["Callback Sender (Push Invalidation)"]
+        CBS1["WatchEvents Streams (Change Notices)"]
         INODES1[(".dvfs_inodes_index.json\nPersistent InodeStore")]
         ACLS1[("per-dir .acl JSON files")]
         SHARES1[("fileserver_shares.json")]
@@ -122,15 +122,14 @@ type SharedDirEntry struct {
 }
 ```
 
-#### Client Session (FileServer Invalidation Registry)
+#### Watcher (FileServer Change Notice Registry)
+`fs.watchers` maps a client ID to its open stream. One user can have several.
 ```go
-type clientSession struct {
-    username            string    // Authenticated user
-    callbackAddress     string    // Client gRPC callback host:port
-    rootFID             string    // FID of active root directory
-    currentDirFID       string    // FID of directory client is currently browsing
-    lastSeenAt          time.Time // Timestamp of last client activity
-    consecutiveFailures int       // Pruned after 3 callback delivery failures
+type watcher struct {
+    username string              // Authenticated user
+    dir      *domain.FID         // Directory the client is currently browsing
+    events   chan *pb.WatchEvent // Notices waiting to be sent (256 at most)
+    closed   chan struct{}       // Closed when the server ends the stream
 }
 ```
 
@@ -239,10 +238,11 @@ sequenceDiagram
     CL->>MS: GetRoots(username="alice@example.com") [Bearer ID Token]
     MS-->>CL: Roots: [mydrive (personal), shared roots...]
     User->>CL: Select root (e.g., [1] mydrive)
-    CL->>FS: RegisterClient(clientID, callbackAddr, rootUser, rootPath) [Bearer ID Token]
+    CL->>FS: RegisterClient(clientID, rootUser, rootPath) [Bearer ID Token]
     FS->>FS: Verify Google ID token (signature, exp, aud)
     FS->>FS: Issue 256-bit CSPRNG SST & store SHA-256 hash bound to client IP
     FS-->>CL: RegisterClientResponse{success: true, user_root_fid, session_token: SST}
+    CL->>FS: WatchEvents(currentDir) [stays open for change notices]
     CL-->>User: Drop into dvfs> prompt
     Note over CL,FS: All subsequent Unary & Streaming RPCs send Authorization: Bearer <SST>
 ```
@@ -267,7 +267,7 @@ sequenceDiagram
     CL->>FS: Close stream (EOF)
     FS->>FS: Verify content hash against pre-upload state
     FS-->>CL: UploadFileResponse{success: true}
-    FS--)Other Clients: Push Invalidate (callbackEventFileUpdated)
+    FS--)Other Clients: WatchEvent (FILE_UPDATED)
 ```
 
 #### Chunked Streaming Download (`DownloadFile`)
@@ -331,32 +331,22 @@ sequenceDiagram
     CL-->>User: "Root directory shared successfully with 'bob'"
 ```
 
-#### Real-Time Push Invalidation
+#### Real-Time Change Notices
 ```mermaid
 sequenceDiagram
+    participant A as Client A
     participant FS as FileServer
-    participant SS as snapshotNotifyTargets
-    participant CBT as Target Client Callback Listener
-    participant CHA as Target Client CacheHandler
+    participant W as Client B (watch goroutine)
+    participant S as Client B (shell)
 
-    FS->>FS: fs.mu.RLock()
-    FS->>SS: Filter sessions (matching currentDirFID, exclude origin)
-    SS-->>FS: []clientSession targets
-    FS->>FS: fs.mu.RUnlock()
-
-    loop For each target client (concurrent goroutines)
-        FS->>CBT: Invalidate{fid, new_version: eventType}
-        CBT->>CBT: Queue fid
-        alt eventType == FILE_UPDATED
-            CBT->>CBT: Notify "[NOTIFY] File updated by another user"
-        else eventType == DIR_NEW_FILE
-            CBT->>CBT: Notify "[NOTIFY] New file uploaded or folder added"
-        else eventType == FILE_DELETED
-            CBT->>CBT: Notify "[NOTIFY] A file or folder was deleted"
-        end
-    end
-    CHA->>CBT: Next command takes the queued fids
-    CHA->>CHA: Drop cached content & list the directory again
+    W->>FS: WatchEvents(currentDir) stream, opened by the client
+    FS-->>W: READY
+    A->>FS: upload, mkdir, delete, trash or restore
+    FS->>FS: Find other clients in that directory, check access
+    FS-->>W: WatchEvent{type, fid}
+    W->>W: Queue fid, print [NOTIFY]
+    S->>W: Next command takes the queued fids
+    S->>FS: ListDir, and DownloadFile on the next read
 ```
 
 ---
@@ -383,9 +373,9 @@ The following table documents the core architectural trade-offs and rationale:
 | **Cluster Plane mTLS** | X.509 client cert verification on daemon RPCs | MetaServer validates client certificate SANs (`dvfs1`..`dvfs9`, `localhost`) for `RegisterFileServer` and `Heartbeat`. Fails closed if certificates are missing and `DVFS_AUTH_MOCK=false`. |
 | **Trash & Recycle Bin Model** | Soft delete via `os.Rename` into `.trash/` | Protects users against accidental deletions. `fs.trashMeta` in-memory table records original parent (falls back to user root if parent was deleted). |
 | **Shared Directory Trash/Delete** | Owner can trash or delete shared directories | ACL state is cleaned under lock; MetaServer `RootUnshare` called after lock release so recipient menus update cleanly. |
-| **Notification Targeting** | Filtered by `currentDirFID` | Only clients actively browsing the affected directory receive callbacks, preventing broadcast noise across the cluster. |
-| **Cache Invalidation Semantics** | Queue callbacks; apply them on the next command | The next `ls`, `read` or `cd` drops outdated content and lists the directory again. `cd` and `refresh` drop all cached content in the directory, in case a callback was lost. |
-| **Client Session Pruning** | Pruned after 3 consecutive callback failures | Automatically recovers resources and prevents lingering goroutines for ungracefully disconnected clients. |
+| **Notification Targeting** | Filtered by `currentDirFID` | Only clients actively browsing the affected directory receive notices, preventing broadcast noise across the cluster. |
+| **Cache Invalidation Semantics** | Queue notices; apply them on the next command | The next `ls`, `read` or `cd` drops outdated content and lists the directory again. `cd` and `refresh` drop all cached content in the directory, because changes elsewhere are not announced. While the stream is down, every `ls` and `read` asks the server. |
+| **Vanished Clients** | gRPC pings every 20 s, 15 s timeout | A client that disappears is removed within about 35 seconds, and a client notices a dead server connection just as fast. |
 | **Persistence Atomicity** | Write-to-temp (`.tmp`) followed by atomic `os.Rename` | Prevents corrupted, half-written JSON files if power is lost during disk writes. |
 | **Zero-Trust TLS** | Mutual TLS 1.3 with offline Root CA ceremony | Node leaf certificates use DNS SANs (`dvfs1`..`dvfs9`) and dynamic SNI routing, decoupling encryption from dynamic DHCP IPs. |
 | **Client Path Resolution** | Local CNode tree navigation for `pwd` and `cd` | Eliminates network round trips during routine directory navigation; server confirms directory validity on access. |
@@ -393,14 +383,14 @@ The following table documents the core architectural trade-offs and rationale:
 | **Physical Host Disk Safety** | Enforced 20 GiB reserve floor (`DiskSafetyBuffer`) | Authoritatively blocks chunk writes if physical free space on host drops $\le 20\text{ GiB}$, preventing host OS lockups and journaling failure regardless of user logical quotas. |
 | **Remote SSH Orchestration** | Key-based SSH dispatch with scoped sudoers | Admin Console dispatches remote lifecycle and maintenance commands (`systemctl`, `journalctl`, `reboot`) over SSH tunnels without requiring root passwords or cluster-wide daemon daemons. |
 | **Shell Tab Completion** | CobraCompleter queries local CNode children | Provides instant, responsive shell tab completion without issuing network requests. |
-| **Client Callback Port** | Ephemeral `0.0.0.0:0` port allocation | Automatically acquires an available port dynamically, removing the need for manual port/firewall configuration for every client instance. |
+| **Change Notice Transport** | Stream opened by the client | Works through NAT and client firewalls, is encrypted and authenticated like other RPCs, and needs no open port on the user's computer. |
 
 ## Diagrams
 For a deeper visual dive into the FileServer components, workflows, and state transitions, see the [FileServer Storage Engine Architecture](./diagrams/fileserver_engine.md) document.
 
 ### 1.8 Protobuf Service & RPC Inventory
 
-DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`api/fileserver/fileserver.proto`), `MetaServer` (`api/metaserver/metaserver.proto`), and `ClientCallback` (`api/callback/callback.proto`).
+DVFS defines two Protocol Buffer service interfaces in `api/`: `FileServer` (`api/fileserver/fileserver.proto`) and `MetaServer` (`api/metaserver/metaserver.proto`).
 
 #### FileServer Service (`api/fileserver/fileserver.proto`)
 
@@ -408,8 +398,8 @@ DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`
 
 | RPC Method | Pattern | Request Type | Response Type | Description |
 |---|---|---|---|---|
-| `RegisterClient` | Unary | `RegisterClientRequest` | `RegisterClientResponse` | Authenticates client via Google ID token, returns root FID, registers callback address, and issues a 256-bit Server Session Token (SST). |
-| `UnregisterClient` | Unary | `UnregisterClientRequest` | `UnregisterClientResponse` | Gracefully terminates client session, revokes SST from `SessionStore`, and unregisters callback listener. |
+| `RegisterClient` | Unary | `RegisterClientRequest` | `RegisterClientResponse` | Authenticates client via Google ID token, returns root FID, and issues a 256-bit Server Session Token (SST). |
+| `UnregisterClient` | Unary | `UnregisterClientRequest` | `UnregisterClientResponse` | Gracefully terminates client session, revokes SST from `SessionStore`, and closes its change stream. |
 | `CreateFile` | Unary | `CreateFileRequest` | `CreateFileResponse` | Allocates new logical inode (file or directory) with quota pre-flight check. |
 | `OpenFile` | Unary | `OpenFileRequest` | `OpenFileResponse` | Validates client access and returns current file size and version for cache checking. |
 | `ReadFile` | Unary | `ReadFileRequest` | `ReadFileResponse` | Direct offset/length byte slice read (fallback/direct I/O). Protected by PEP `PermRead`. |
@@ -423,12 +413,13 @@ DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`
 | `ListDir` | Unary | `ListDirRequest` | `ListDirResponse` | Returns listing of child directory entries (DirEntry slice). Protected by PEP `PermRead`. |
 | `Lookup` | Unary | `LookupRequest` | `LookupResponse` | Resolves child entry name within parent FID to target FID. |
 | `Path` | Unary | `PathRequest` | `PathResponse` | Reconstructs relative path string for display prompt. |
-| `ChangeDir` | Unary | `ChangeDirRequest` | `ChangeDirResponse` | Validates target navigation directory and returns new active FID. Protected by PEP `PermRead`. |
+| `ChangeDir` | Unary | `ChangeDirRequest` | `ChangeDirResponse` | Validates target navigation directory and returns new active FID. Change notices follow the client there unless `resolve_only` is set. Protected by PEP `PermRead`. |
 | `UploadFile` | Client Streaming | `stream UploadFileRequest` | `UploadFileResponse` | Streams 4 MB chunks to disk; verifies pre/post hashes; scraps partial writes on quota failure. Protected by PEP `PermWrite`. |
 | `DownloadFile` | Server Streaming | `DownloadFileRequest` | `stream DownloadFileResponse` | Streams 4 MB chunks to client for whole-file local caching. Protected by PEP `PermRead`. |
 | `Share` | Unary | `ShareRequest` | `ShareResponse` | DFS propagates read/write access across directory subtree and persists `.acl` files. Protected by PEP `PermWrite` (owner only). |
 | `Unshare` | Unary | `UnshareRequest` | `UnshareResponse` | Revokes shared access across directory subtree. Protected by PEP `PermWrite` (owner only). |
 | `SetQuota` | Unary | `SetQuotaRequest` | `SetQuotaResponse` | Sets user storage limit in bytes (dynamically saved to `quota_config.json`). Requires `DVFS_ADMIN_EMAIL` or `x-admin-password-hash`. |
+| `WatchEvents` | Server Streaming | `WatchEventsRequest` | `stream WatchEvent` | Reports changes made by others in the client's current directory. Protected by PEP `PermRead`. |
 
 #### MetaServer Service (`api/metaserver/metaserver.proto`)
 
@@ -443,12 +434,6 @@ DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`
 | `RootShare` | Unary | `RootShareRequest` | `RootShareResponse` | Indexes a shared directory mapping in the MongoDB `shares` collection, keyed on (grantee, owner, path). Protected by mTLS cert verification. |
 | `RootUnshare` | Unary | `RootUnshareRequest` | `RootUnshareResponse` | Removes an indexed shared directory mapping. Protected by mTLS cert verification. |
 | `DeregisterFileServer` | Unary | `DeregisterFileServerRequest` | `DeregisterFileServerResponse` | Admin-initiated decommission: removes the node and releases every user assigned to it, including users orphaned on it, so they are placed afresh on next login. Identifies the node by `fs_id`, falling back to `address`. Store writes go users, then shares, then the node document last, with in-memory rollback on failure, so a partial write never leaves users homed on a node the store no longer has. Accepts admin credentials or an mTLS cluster cert. |
-
-#### ClientCallback Service (`api/callback/callback.proto`)
-
-| RPC Method | Pattern | Request Type | Response Type | Description |
-|---|---|---|---|---|
-| `Invalidate` | Unary | `InvalidateRequest` | `InvalidateResponse` | Pushes cache invalidation event from FileServer to client. The `new_version` field carries the event type (1 = `FILE_UPDATED`, 2 = `DIR_NEW_FILE`, 3 = `FILE_DELETED`). |
 
 ---
 

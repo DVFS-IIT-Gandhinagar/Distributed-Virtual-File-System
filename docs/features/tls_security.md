@@ -128,11 +128,10 @@ MetaServer, FileServer, and Admin Server binaries automatically enable TLS if ce
 - If both files exist on disk, the server configures gRPC credentials with `credentials.NewServerTLSFromCert(&tlsCert)` and logs `TLS enabled with server certificate`.
 - If certificate files are absent, servers safely fall back to plaintext for local development.
 
-### 2.5 Invalidation Callback Transport Policy
-While client-to-server and server-to-server channels enforce TLS 1.3, client-side invalidation callback listeners run in plaintext:
-- The client starts a lightweight listener on a random local port (`lis, err := net.Listen("tcp", "0.0.0.0:0")`).
-- The FileServer dials the client using `grpc.WithInsecure()`.
-- Rationale: Callback payloads contain only lightweight cache invalidation pulses (`FID`, `eventType`). Running this channel without client-side certificates eliminates the operational burden of minting and distributing client certificates to end-user laptops.
+### 2.5 Change Notice Transport
+Change notices travel over the `WatchEvents` stream, which the client opens on its normal TLS connection to the FileServer:
+- They are encrypted and tied to the user's session token like every other RPC.
+- The client listens on no port for them, so NAT and firewalls on the user's side do not block notices.
 
 ## Diagrams
 

@@ -35,14 +35,14 @@ Direct download link to the ready-to-print vector presentation poster:
 +----------------------------+-----------------------------+----------------------------+
 | 2. System Architecture     | 4. Protocol & Stream Flows  | 6. Results & Takeaways     |
 | - MetaServer control plane | - Chunked upload streaming  | - Zero-RPC local reads     |
-| - FileServer data plane    | - Invalidation callbacks    | - Seamless DHCP recovery   |
+| - FileServer data plane    | - Change notice stream      | - Seamless DHCP recovery   |
 | - Client presentation plane| - Subtree DFS propagation   | - Instantaneous UI sync    |
 +---------------------------------------------------------------------------------------+
 ```
 
 #### Core Takeaways from the Academic Study
 1. **Low-Latency Interactive UX**: By maintaining an in-memory `CNode` tree mirroring the remote hierarchy, directory inspection commands (`ls`, `cd`, `pwd`, `viscache`) execute entirely in local userspace with zero network round trips.
-2. **Push-Driven Cache Invalidation**: Server-push gRPC callbacks eliminate polling traffic, ensuring connected clients observe updates immediately without repeatedly querying fileserver status.
+2. **Push-Driven Cache Invalidation**: Change notices pushed over a client-opened gRPC stream eliminate polling traffic, ensuring connected clients observe updates immediately without repeatedly querying fileserver status.
 3. **Campus-Resilient Zero-Trust PKI**: Decoupling certificate validation from volatile DHCP IP addresses via DNS SANs enables headless cluster nodes to remain cryptographically authenticated across dynamic IP reassignments.
 
 ---

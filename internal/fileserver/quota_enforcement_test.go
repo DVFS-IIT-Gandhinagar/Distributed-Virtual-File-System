@@ -272,7 +272,7 @@ func TestScrapPartialUploadOnQuotaExceeded(t *testing.T) {
 	}
 
 	// When chunk write fails, handler scraps the incomplete file
-	handler.cleanupFailedUpload(rootFID, "stream_file.dat", "alice")
+	handler.cleanupFailedUpload(rootFID, "stream_file.dat", "alice", "")
 
 	// Verify 1: The partially uploaded file is deleted from fs.inodes
 	rootInodeAfter, _ := fs.GetInode(rootFID)

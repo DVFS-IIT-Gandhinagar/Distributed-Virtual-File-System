@@ -26,8 +26,8 @@ DVFS is designed for multi-user collaboration in cluster and campus environments
    - **FileServers (FS)** are **authoritative**: They store raw file data, maintain persistent logical inode mappings, manage access control lists (ACLs), execute atomic disk operations, and track active client sessions.
    - **MetaServer (MDS)** is **advisory**: It maintains user routing maps, tracks cluster node health via heartbeats, and maintains a denormalized shared directory index to ensure instantaneous directory listings without querying individual fileservers.
 
-3. **AFS-Style Whole-File Caching & Push Callbacks**:
-   Clients maintain an in-memory CNode cache tree mirroring remote structures. File reads download content into local UUID-backed cache files. Whenever a file is modified or deleted, the authoritative FileServer pushes gRPC `Invalidate` callbacks directly to connected clients, invalidating stale cache entries in real time while preserving terminal prompt redraws.
+3. **AFS-Style Whole-File Caching & Change Notices**:
+   Clients maintain an in-memory CNode cache tree mirroring remote structures. File reads download content into local UUID-backed cache files. Whenever a file is modified or deleted, the authoritative FileServer sends a notice over the `WatchEvents` stream that each client keeps open, so stale cache entries are dropped before the next command.
 
 4. **Zero-Trust PKI & Dynamic Discovery**:
    All inter-node gRPC communication is encrypted with TLS 1.3 using an offline, air-gapped Root Certificate Authority. Node leaf certificates use DNS Subject Alternative Names (SANs), allowing cluster nodes to function seamlessly over dynamic DHCP network addresses. Client binaries embed the public Root CA trust store at compile time, eliminating manual certificate distribution to end-user machines.
@@ -67,8 +67,8 @@ DVFS is designed for multi-user collaboration in cluster and campus environments
 | - Metrics HTTP Sidecar  |                         | - Metrics HTTP Sidecar  |
 +------------+------------+                         +------------+------------+
              ^                                                   ^
-             |                 Push Invalidation                 |
-             |                 Callbacks                         |
+             |              Change notices, over a               |
+             |            stream the client opens                |
              |                                                   |
              +--------------------------+------------------------+
                                         |
@@ -95,7 +95,7 @@ Explore the comprehensive guides and references below:
   - **Level 1 (System Architecture)**: Logical inodes, File Identifiers (FIDs), client CNodes, ACL inheritance, locking discipline, and atomic persistence.
   - **Level 2 (Hosting Architecture & IITGN Workarounds)**: 24-hour captive portal automation (`fortinet.service`), dynamic DHCP IP discovery via Tailscale and GitHub Gist, zero-trust TLS SNI routing, and systemd sleep masking.
 - [**Features & Subsystems**](features/caching.md):
-  - [Client Caching](features/caching.md): In-memory CNode tree, whole-file caching, read workflows, and invalidation callbacks.
+  - [Client Caching](features/caching.md): In-memory CNode tree, whole-file caching, read workflows, and change notices.
   - [Sharing & Access Control](features/sharing_acls.md): Two-tier namespace, authoritative ACL propagation, `RootShare` RPCs, and formal properties.
   - [Crash Recovery & Inode Persistence](features/crash_recovery.md): InodeStore (`.dvfs_inodes_index.json`), MetaServer state snapshots, and heartbeat monitoring.
   - [Recycle Bin & Trash](features/trash.md): Two-tier soft deletion, collision resolution, and metadata-assisted restoration.
@@ -119,7 +119,7 @@ The following Mermaid diagram files provide precise visual documentation of ever
 | [Admin Console](diagrams/admin_system.md) | Auth flow, alert state machine, metrics pipeline, SSH orchestration | 6 diagrams |
 | [FileServer Engine](diagrams/fileserver_engine.md) | Upload workflow, trash/restore, quota layers, InodeStore states | 6 diagrams |
 | [MetaServer Coordinator](diagrams/metaserver_coordinator.md) | Registration, heartbeat, Navigate flow, crash recovery | 6 diagrams |
-| [Client Shell and Cache](diagrams/client_system.md) | CNode structure, session lifecycle, cache flows, callback handler | 7 diagrams |
+| [Client Shell and Cache](diagrams/client_system.md) | CNode structure, session lifecycle, cache flows, change notices | 7 diagrams |
 | [TLS PKI and Network](diagrams/tls_and_network.md) | Cert hierarchy, mTLS handshake, Gist IP discovery, campus workarounds | 5 diagrams |
 
 Start with [diagrams/overview.md](diagrams/overview.md) for the complete system topology.

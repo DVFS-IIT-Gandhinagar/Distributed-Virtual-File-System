@@ -68,6 +68,58 @@ func (InodeType) EnumDescriptor() ([]byte, []int) {
 	return file_api_fileserver_fileserver_proto_rawDescGZIP(), []int{0}
 }
 
+type WatchEventType int32
+
+const (
+	WatchEventType_WATCH_READY         WatchEventType = 0 // sent once, when the stream is registered
+	WatchEventType_WATCH_FILE_UPDATED  WatchEventType = 1
+	WatchEventType_WATCH_ENTRY_ADDED   WatchEventType = 2
+	WatchEventType_WATCH_ENTRY_REMOVED WatchEventType = 3
+)
+
+// Enum value maps for WatchEventType.
+var (
+	WatchEventType_name = map[int32]string{
+		0: "WATCH_READY",
+		1: "WATCH_FILE_UPDATED",
+		2: "WATCH_ENTRY_ADDED",
+		3: "WATCH_ENTRY_REMOVED",
+	}
+	WatchEventType_value = map[string]int32{
+		"WATCH_READY":         0,
+		"WATCH_FILE_UPDATED":  1,
+		"WATCH_ENTRY_ADDED":   2,
+		"WATCH_ENTRY_REMOVED": 3,
+	}
+)
+
+func (x WatchEventType) Enum() *WatchEventType {
+	p := new(WatchEventType)
+	*p = x
+	return p
+}
+
+func (x WatchEventType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (WatchEventType) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_fileserver_fileserver_proto_enumTypes[1].Descriptor()
+}
+
+func (WatchEventType) Type() protoreflect.EnumType {
+	return &file_api_fileserver_fileserver_proto_enumTypes[1]
+}
+
+func (x WatchEventType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use WatchEventType.Descriptor instead.
+func (WatchEventType) EnumDescriptor() ([]byte, []int) {
+	return file_api_fileserver_fileserver_proto_rawDescGZIP(), []int{1}
+}
+
 // File Identifier
 type FID struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -1518,6 +1570,7 @@ type ChangeDirRequest struct {
 	Fid           *FID                   `protobuf:"bytes,1,opt,name=fid,proto3" json:"fid,omitempty"`
 	RootFid       *FID                   `protobuf:"bytes,2,opt,name=root_fid,json=rootFid,proto3" json:"root_fid,omitempty"`
 	Path          string                 `protobuf:"bytes,3,opt,name=path,proto3" json:"path,omitempty"`
+	ResolveOnly   bool                   `protobuf:"varint,4,opt,name=resolve_only,json=resolveOnly,proto3" json:"resolve_only,omitempty"` // look the path up without moving the client there
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1571,6 +1624,13 @@ func (x *ChangeDirRequest) GetPath() string {
 		return x.Path
 	}
 	return ""
+}
+
+func (x *ChangeDirRequest) GetResolveOnly() bool {
+	if x != nil {
+		return x.ResolveOnly
+	}
+	return false
 }
 
 type ChangeDirResponse struct {
@@ -2390,14 +2450,13 @@ func (x *UnshareResponse) GetError() string {
 }
 
 type RegisterClientRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ClientId        string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	CallbackAddress string                 `protobuf:"bytes,2,opt,name=callback_address,json=callbackAddress,proto3" json:"callback_address,omitempty"` // host:port for callbacks
-	Username        string                 `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`                                      // username for access control
-	RootUser        string                 `protobuf:"bytes,4,opt,name=root_user,json=rootUser,proto3" json:"root_user,omitempty"`                      // root user
-	RootPath        string                 `protobuf:"bytes,5,opt,name=root_path,json=rootPath,proto3" json:"root_path,omitempty"`                      // path of the root
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ClientId      string                 `protobuf:"bytes,1,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	Username      string                 `protobuf:"bytes,3,opt,name=username,proto3" json:"username,omitempty"`                 // username for access control
+	RootUser      string                 `protobuf:"bytes,4,opt,name=root_user,json=rootUser,proto3" json:"root_user,omitempty"` // root user
+	RootPath      string                 `protobuf:"bytes,5,opt,name=root_path,json=rootPath,proto3" json:"root_path,omitempty"` // path of the root
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterClientRequest) Reset() {
@@ -2433,13 +2492,6 @@ func (*RegisterClientRequest) Descriptor() ([]byte, []int) {
 func (x *RegisterClientRequest) GetClientId() string {
 	if x != nil {
 		return x.ClientId
-	}
-	return ""
-}
-
-func (x *RegisterClientRequest) GetCallbackAddress() string {
-	if x != nil {
-		return x.CallbackAddress
 	}
 	return ""
 }
@@ -2749,6 +2801,112 @@ func (x *UnregisterClientResponse) GetError() string {
 	return ""
 }
 
+// WatchEvents is a long-lived stream that the client opens and the fileserver pushes
+// change notices down. The client dials out, so NAT and client firewalls do not block it.
+type WatchEventsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`                       // used only when the server runs without authentication
+	CurrentDir    *FID                   `protobuf:"bytes,2,opt,name=current_dir,json=currentDir,proto3" json:"current_dir,omitempty"` // directory to report changes for; ChangeDir moves it
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchEventsRequest) Reset() {
+	*x = WatchEventsRequest{}
+	mi := &file_api_fileserver_fileserver_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchEventsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchEventsRequest) ProtoMessage() {}
+
+func (x *WatchEventsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_fileserver_fileserver_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchEventsRequest.ProtoReflect.Descriptor instead.
+func (*WatchEventsRequest) Descriptor() ([]byte, []int) {
+	return file_api_fileserver_fileserver_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *WatchEventsRequest) GetUsername() string {
+	if x != nil {
+		return x.Username
+	}
+	return ""
+}
+
+func (x *WatchEventsRequest) GetCurrentDir() *FID {
+	if x != nil {
+		return x.CurrentDir
+	}
+	return nil
+}
+
+type WatchEvent struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Type          WatchEventType         `protobuf:"varint,1,opt,name=type,proto3,enum=fileserver.WatchEventType" json:"type,omitempty"`
+	Fid           *FID                   `protobuf:"bytes,2,opt,name=fid,proto3" json:"fid,omitempty"` // the changed file for FILE_UPDATED, otherwise the directory
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WatchEvent) Reset() {
+	*x = WatchEvent{}
+	mi := &file_api_fileserver_fileserver_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WatchEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WatchEvent) ProtoMessage() {}
+
+func (x *WatchEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_api_fileserver_fileserver_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WatchEvent.ProtoReflect.Descriptor instead.
+func (*WatchEvent) Descriptor() ([]byte, []int) {
+	return file_api_fileserver_fileserver_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *WatchEvent) GetType() WatchEventType {
+	if x != nil {
+		return x.Type
+	}
+	return WatchEventType_WATCH_READY
+}
+
+func (x *WatchEvent) GetFid() *FID {
+	if x != nil {
+		return x.Fid
+	}
+	return nil
+}
+
 var File_api_fileserver_fileserver_proto protoreflect.FileDescriptor
 
 const file_api_fileserver_fileserver_proto_rawDesc = "" +
@@ -2852,11 +3010,12 @@ const file_api_fileserver_fileserver_proto_rawDesc = "" +
 	"\fPathResponse\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\"u\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\x98\x01\n" +
 	"\x10ChangeDirRequest\x12!\n" +
 	"\x03fid\x18\x01 \x01(\v2\x0f.fileserver.FIDR\x03fid\x12*\n" +
 	"\broot_fid\x18\x02 \x01(\v2\x0f.fileserver.FIDR\arootFid\x12\x12\n" +
-	"\x04path\x18\x03 \x01(\tR\x04path\"m\n" +
+	"\x04path\x18\x03 \x01(\tR\x04path\x12!\n" +
+	"\fresolve_only\x18\x04 \x01(\bR\vresolveOnly\"m\n" +
 	"\x11ChangeDirResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12(\n" +
@@ -2911,13 +3070,12 @@ const file_api_fileserver_fileserver_proto_rawDesc = "" +
 	"\funshare_with\x18\x03 \x01(\tR\vunshareWith\"A\n" +
 	"\x0fUnshareResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error\"\xb5\x01\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"\xa2\x01\n" +
 	"\x15RegisterClientRequest\x12\x1b\n" +
-	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12)\n" +
-	"\x10callback_address\x18\x02 \x01(\tR\x0fcallbackAddress\x12\x1a\n" +
+	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12\x1a\n" +
 	"\busername\x18\x03 \x01(\tR\busername\x12\x1b\n" +
 	"\troot_user\x18\x04 \x01(\tR\brootUser\x12\x1b\n" +
-	"\troot_path\x18\x05 \x01(\tR\brootPath\"\xc1\x01\n" +
+	"\troot_path\x18\x05 \x01(\tR\brootPathJ\x04\b\x02\x10\x03R\x10callback_address\"\xc1\x01\n" +
 	"\x16RegisterClientResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x123\n" +
@@ -2937,10 +3095,23 @@ const file_api_fileserver_fileserver_proto_rawDesc = "" +
 	"\busername\x18\x02 \x01(\tR\busername\"J\n" +
 	"\x18UnregisterClientResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x14\n" +
-	"\x05error\x18\x02 \x01(\tR\x05error*$\n" +
+	"\x05error\x18\x02 \x01(\tR\x05error\"b\n" +
+	"\x12WatchEventsRequest\x12\x1a\n" +
+	"\busername\x18\x01 \x01(\tR\busername\x120\n" +
+	"\vcurrent_dir\x18\x02 \x01(\v2\x0f.fileserver.FIDR\n" +
+	"currentDir\"_\n" +
+	"\n" +
+	"WatchEvent\x12.\n" +
+	"\x04type\x18\x01 \x01(\x0e2\x1a.fileserver.WatchEventTypeR\x04type\x12!\n" +
+	"\x03fid\x18\x02 \x01(\v2\x0f.fileserver.FIDR\x03fid*$\n" +
 	"\tInodeType\x12\b\n" +
 	"\x04FILE\x10\x00\x12\r\n" +
-	"\tDIRECTORY\x10\x012\x9f\f\n" +
+	"\tDIRECTORY\x10\x01*i\n" +
+	"\x0eWatchEventType\x12\x0f\n" +
+	"\vWATCH_READY\x10\x00\x12\x16\n" +
+	"\x12WATCH_FILE_UPDATED\x10\x01\x12\x15\n" +
+	"\x11WATCH_ENTRY_ADDED\x10\x02\x12\x17\n" +
+	"\x13WATCH_ENTRY_REMOVED\x10\x032\xe8\f\n" +
 	"\n" +
 	"FileServer\x12W\n" +
 	"\x0eRegisterClient\x12!.fileserver.RegisterClientRequest\x1a\".fileserver.RegisterClientResponse\x12]\n" +
@@ -2966,7 +3137,8 @@ const file_api_fileserver_fileserver_proto_rawDesc = "" +
 	"\fDownloadFile\x12\x1f.fileserver.DownloadFileRequest\x1a .fileserver.DownloadFileResponse0\x01\x12<\n" +
 	"\x05Share\x12\x18.fileserver.ShareRequest\x1a\x19.fileserver.ShareResponse\x12B\n" +
 	"\aUnshare\x12\x1a.fileserver.UnshareRequest\x1a\x1b.fileserver.UnshareResponse\x12E\n" +
-	"\bSetQuota\x12\x1b.fileserver.SetQuotaRequest\x1a\x1c.fileserver.SetQuotaResponseBPZNgithub.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserverb\x06proto3"
+	"\bSetQuota\x12\x1b.fileserver.SetQuotaRequest\x1a\x1c.fileserver.SetQuotaResponse\x12G\n" +
+	"\vWatchEvents\x12\x1e.fileserver.WatchEventsRequest\x1a\x16.fileserver.WatchEvent0\x01BPZNgithub.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserverb\x06proto3"
 
 var (
 	file_api_fileserver_fileserver_proto_rawDescOnce sync.Once
@@ -2980,132 +3152,140 @@ func file_api_fileserver_fileserver_proto_rawDescGZIP() []byte {
 	return file_api_fileserver_fileserver_proto_rawDescData
 }
 
-var file_api_fileserver_fileserver_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_api_fileserver_fileserver_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
+var file_api_fileserver_fileserver_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_api_fileserver_fileserver_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
 var file_api_fileserver_fileserver_proto_goTypes = []any{
 	(InodeType)(0),                   // 0: fileserver.InodeType
-	(*FID)(nil),                      // 1: fileserver.FID
-	(*ACL)(nil),                      // 2: fileserver.ACL
-	(*CreateFileRequest)(nil),        // 3: fileserver.CreateFileRequest
-	(*CreateFileResponse)(nil),       // 4: fileserver.CreateFileResponse
-	(*OpenFileRequest)(nil),          // 5: fileserver.OpenFileRequest
-	(*OpenFileResponse)(nil),         // 6: fileserver.OpenFileResponse
-	(*ReadFileRequest)(nil),          // 7: fileserver.ReadFileRequest
-	(*ReadFileResponse)(nil),         // 8: fileserver.ReadFileResponse
-	(*WriteFileRequest)(nil),         // 9: fileserver.WriteFileRequest
-	(*WriteFileResponse)(nil),        // 10: fileserver.WriteFileResponse
-	(*CloseFileRequest)(nil),         // 11: fileserver.CloseFileRequest
-	(*CloseFileResponse)(nil),        // 12: fileserver.CloseFileResponse
-	(*DeleteFileRequest)(nil),        // 13: fileserver.DeleteFileRequest
-	(*DeleteFileResponse)(nil),       // 14: fileserver.DeleteFileResponse
-	(*TrashFileRequest)(nil),         // 15: fileserver.TrashFileRequest
-	(*TrashFileResponse)(nil),        // 16: fileserver.TrashFileResponse
-	(*RestoreFileRequest)(nil),       // 17: fileserver.RestoreFileRequest
-	(*RestoreFileResponse)(nil),      // 18: fileserver.RestoreFileResponse
-	(*ShowTrashRequest)(nil),         // 19: fileserver.ShowTrashRequest
-	(*ShowTrashResponse)(nil),        // 20: fileserver.ShowTrashResponse
-	(*GetAttrRequest)(nil),           // 21: fileserver.GetAttrRequest
-	(*GetAttrResponse)(nil),          // 22: fileserver.GetAttrResponse
-	(*PathRequest)(nil),              // 23: fileserver.PathRequest
-	(*PathResponse)(nil),             // 24: fileserver.PathResponse
-	(*ChangeDirRequest)(nil),         // 25: fileserver.ChangeDirRequest
-	(*ChangeDirResponse)(nil),        // 26: fileserver.ChangeDirResponse
-	(*ListDirRequest)(nil),           // 27: fileserver.ListDirRequest
-	(*DirEntry)(nil),                 // 28: fileserver.DirEntry
-	(*ListDirResponse)(nil),          // 29: fileserver.ListDirResponse
-	(*LookupRequest)(nil),            // 30: fileserver.LookupRequest
-	(*LookupResponse)(nil),           // 31: fileserver.LookupResponse
-	(*UploadFileRequest)(nil),        // 32: fileserver.UploadFileRequest
-	(*UploadFileResponse)(nil),       // 33: fileserver.UploadFileResponse
-	(*DownloadFileRequest)(nil),      // 34: fileserver.DownloadFileRequest
-	(*DownloadFileResponse)(nil),     // 35: fileserver.DownloadFileResponse
-	(*ShareRequest)(nil),             // 36: fileserver.ShareRequest
-	(*ShareResponse)(nil),            // 37: fileserver.ShareResponse
-	(*UnshareRequest)(nil),           // 38: fileserver.UnshareRequest
-	(*UnshareResponse)(nil),          // 39: fileserver.UnshareResponse
-	(*RegisterClientRequest)(nil),    // 40: fileserver.RegisterClientRequest
-	(*RegisterClientResponse)(nil),   // 41: fileserver.RegisterClientResponse
-	(*SetQuotaRequest)(nil),          // 42: fileserver.SetQuotaRequest
-	(*SetQuotaResponse)(nil),         // 43: fileserver.SetQuotaResponse
-	(*UnregisterClientRequest)(nil),  // 44: fileserver.UnregisterClientRequest
-	(*UnregisterClientResponse)(nil), // 45: fileserver.UnregisterClientResponse
+	(WatchEventType)(0),              // 1: fileserver.WatchEventType
+	(*FID)(nil),                      // 2: fileserver.FID
+	(*ACL)(nil),                      // 3: fileserver.ACL
+	(*CreateFileRequest)(nil),        // 4: fileserver.CreateFileRequest
+	(*CreateFileResponse)(nil),       // 5: fileserver.CreateFileResponse
+	(*OpenFileRequest)(nil),          // 6: fileserver.OpenFileRequest
+	(*OpenFileResponse)(nil),         // 7: fileserver.OpenFileResponse
+	(*ReadFileRequest)(nil),          // 8: fileserver.ReadFileRequest
+	(*ReadFileResponse)(nil),         // 9: fileserver.ReadFileResponse
+	(*WriteFileRequest)(nil),         // 10: fileserver.WriteFileRequest
+	(*WriteFileResponse)(nil),        // 11: fileserver.WriteFileResponse
+	(*CloseFileRequest)(nil),         // 12: fileserver.CloseFileRequest
+	(*CloseFileResponse)(nil),        // 13: fileserver.CloseFileResponse
+	(*DeleteFileRequest)(nil),        // 14: fileserver.DeleteFileRequest
+	(*DeleteFileResponse)(nil),       // 15: fileserver.DeleteFileResponse
+	(*TrashFileRequest)(nil),         // 16: fileserver.TrashFileRequest
+	(*TrashFileResponse)(nil),        // 17: fileserver.TrashFileResponse
+	(*RestoreFileRequest)(nil),       // 18: fileserver.RestoreFileRequest
+	(*RestoreFileResponse)(nil),      // 19: fileserver.RestoreFileResponse
+	(*ShowTrashRequest)(nil),         // 20: fileserver.ShowTrashRequest
+	(*ShowTrashResponse)(nil),        // 21: fileserver.ShowTrashResponse
+	(*GetAttrRequest)(nil),           // 22: fileserver.GetAttrRequest
+	(*GetAttrResponse)(nil),          // 23: fileserver.GetAttrResponse
+	(*PathRequest)(nil),              // 24: fileserver.PathRequest
+	(*PathResponse)(nil),             // 25: fileserver.PathResponse
+	(*ChangeDirRequest)(nil),         // 26: fileserver.ChangeDirRequest
+	(*ChangeDirResponse)(nil),        // 27: fileserver.ChangeDirResponse
+	(*ListDirRequest)(nil),           // 28: fileserver.ListDirRequest
+	(*DirEntry)(nil),                 // 29: fileserver.DirEntry
+	(*ListDirResponse)(nil),          // 30: fileserver.ListDirResponse
+	(*LookupRequest)(nil),            // 31: fileserver.LookupRequest
+	(*LookupResponse)(nil),           // 32: fileserver.LookupResponse
+	(*UploadFileRequest)(nil),        // 33: fileserver.UploadFileRequest
+	(*UploadFileResponse)(nil),       // 34: fileserver.UploadFileResponse
+	(*DownloadFileRequest)(nil),      // 35: fileserver.DownloadFileRequest
+	(*DownloadFileResponse)(nil),     // 36: fileserver.DownloadFileResponse
+	(*ShareRequest)(nil),             // 37: fileserver.ShareRequest
+	(*ShareResponse)(nil),            // 38: fileserver.ShareResponse
+	(*UnshareRequest)(nil),           // 39: fileserver.UnshareRequest
+	(*UnshareResponse)(nil),          // 40: fileserver.UnshareResponse
+	(*RegisterClientRequest)(nil),    // 41: fileserver.RegisterClientRequest
+	(*RegisterClientResponse)(nil),   // 42: fileserver.RegisterClientResponse
+	(*SetQuotaRequest)(nil),          // 43: fileserver.SetQuotaRequest
+	(*SetQuotaResponse)(nil),         // 44: fileserver.SetQuotaResponse
+	(*UnregisterClientRequest)(nil),  // 45: fileserver.UnregisterClientRequest
+	(*UnregisterClientResponse)(nil), // 46: fileserver.UnregisterClientResponse
+	(*WatchEventsRequest)(nil),       // 47: fileserver.WatchEventsRequest
+	(*WatchEvent)(nil),               // 48: fileserver.WatchEvent
 }
 var file_api_fileserver_fileserver_proto_depIdxs = []int32{
-	1,  // 0: fileserver.CreateFileRequest.fid:type_name -> fileserver.FID
+	2,  // 0: fileserver.CreateFileRequest.fid:type_name -> fileserver.FID
 	0,  // 1: fileserver.CreateFileRequest.type:type_name -> fileserver.InodeType
-	1,  // 2: fileserver.CreateFileResponse.fid:type_name -> fileserver.FID
-	1,  // 3: fileserver.OpenFileRequest.fid:type_name -> fileserver.FID
-	1,  // 4: fileserver.ReadFileRequest.parentFid:type_name -> fileserver.FID
-	1,  // 5: fileserver.WriteFileRequest.parentFid:type_name -> fileserver.FID
-	1,  // 6: fileserver.CloseFileRequest.fid:type_name -> fileserver.FID
-	1,  // 7: fileserver.DeleteFileRequest.fid:type_name -> fileserver.FID
-	1,  // 8: fileserver.TrashFileRequest.fid:type_name -> fileserver.FID
-	1,  // 9: fileserver.RestoreFileRequest.fid:type_name -> fileserver.FID
-	28, // 10: fileserver.ShowTrashResponse.entries:type_name -> fileserver.DirEntry
-	1,  // 11: fileserver.GetAttrRequest.fid:type_name -> fileserver.FID
+	2,  // 2: fileserver.CreateFileResponse.fid:type_name -> fileserver.FID
+	2,  // 3: fileserver.OpenFileRequest.fid:type_name -> fileserver.FID
+	2,  // 4: fileserver.ReadFileRequest.parentFid:type_name -> fileserver.FID
+	2,  // 5: fileserver.WriteFileRequest.parentFid:type_name -> fileserver.FID
+	2,  // 6: fileserver.CloseFileRequest.fid:type_name -> fileserver.FID
+	2,  // 7: fileserver.DeleteFileRequest.fid:type_name -> fileserver.FID
+	2,  // 8: fileserver.TrashFileRequest.fid:type_name -> fileserver.FID
+	2,  // 9: fileserver.RestoreFileRequest.fid:type_name -> fileserver.FID
+	29, // 10: fileserver.ShowTrashResponse.entries:type_name -> fileserver.DirEntry
+	2,  // 11: fileserver.GetAttrRequest.fid:type_name -> fileserver.FID
 	0,  // 12: fileserver.GetAttrResponse.type:type_name -> fileserver.InodeType
-	1,  // 13: fileserver.PathRequest.fid:type_name -> fileserver.FID
-	1,  // 14: fileserver.ChangeDirRequest.fid:type_name -> fileserver.FID
-	1,  // 15: fileserver.ChangeDirRequest.root_fid:type_name -> fileserver.FID
-	1,  // 16: fileserver.ChangeDirResponse.new_fid:type_name -> fileserver.FID
-	1,  // 17: fileserver.ListDirRequest.fid:type_name -> fileserver.FID
-	1,  // 18: fileserver.DirEntry.fid:type_name -> fileserver.FID
+	2,  // 13: fileserver.PathRequest.fid:type_name -> fileserver.FID
+	2,  // 14: fileserver.ChangeDirRequest.fid:type_name -> fileserver.FID
+	2,  // 15: fileserver.ChangeDirRequest.root_fid:type_name -> fileserver.FID
+	2,  // 16: fileserver.ChangeDirResponse.new_fid:type_name -> fileserver.FID
+	2,  // 17: fileserver.ListDirRequest.fid:type_name -> fileserver.FID
+	2,  // 18: fileserver.DirEntry.fid:type_name -> fileserver.FID
 	0,  // 19: fileserver.DirEntry.type:type_name -> fileserver.InodeType
-	28, // 20: fileserver.ListDirResponse.entries:type_name -> fileserver.DirEntry
-	1,  // 21: fileserver.LookupRequest.parent_fid:type_name -> fileserver.FID
-	1,  // 22: fileserver.LookupResponse.fid:type_name -> fileserver.FID
-	1,  // 23: fileserver.UploadFileRequest.parentFid:type_name -> fileserver.FID
-	1,  // 24: fileserver.DownloadFileRequest.parentFid:type_name -> fileserver.FID
-	1,  // 25: fileserver.ShareRequest.fid:type_name -> fileserver.FID
-	1,  // 26: fileserver.UnshareRequest.fid:type_name -> fileserver.FID
-	1,  // 27: fileserver.RegisterClientResponse.user_root_fid:type_name -> fileserver.FID
-	40, // 28: fileserver.FileServer.RegisterClient:input_type -> fileserver.RegisterClientRequest
-	44, // 29: fileserver.FileServer.UnregisterClient:input_type -> fileserver.UnregisterClientRequest
-	3,  // 30: fileserver.FileServer.CreateFile:input_type -> fileserver.CreateFileRequest
-	5,  // 31: fileserver.FileServer.OpenFile:input_type -> fileserver.OpenFileRequest
-	7,  // 32: fileserver.FileServer.ReadFile:input_type -> fileserver.ReadFileRequest
-	9,  // 33: fileserver.FileServer.WriteFile:input_type -> fileserver.WriteFileRequest
-	11, // 34: fileserver.FileServer.CloseFile:input_type -> fileserver.CloseFileRequest
-	13, // 35: fileserver.FileServer.DeleteFile:input_type -> fileserver.DeleteFileRequest
-	15, // 36: fileserver.FileServer.TrashFile:input_type -> fileserver.TrashFileRequest
-	17, // 37: fileserver.FileServer.RestoreFile:input_type -> fileserver.RestoreFileRequest
-	19, // 38: fileserver.FileServer.ShowTrash:input_type -> fileserver.ShowTrashRequest
-	21, // 39: fileserver.FileServer.GetAttr:input_type -> fileserver.GetAttrRequest
-	27, // 40: fileserver.FileServer.ListDir:input_type -> fileserver.ListDirRequest
-	30, // 41: fileserver.FileServer.Lookup:input_type -> fileserver.LookupRequest
-	23, // 42: fileserver.FileServer.Path:input_type -> fileserver.PathRequest
-	25, // 43: fileserver.FileServer.ChangeDir:input_type -> fileserver.ChangeDirRequest
-	32, // 44: fileserver.FileServer.UploadFile:input_type -> fileserver.UploadFileRequest
-	34, // 45: fileserver.FileServer.DownloadFile:input_type -> fileserver.DownloadFileRequest
-	36, // 46: fileserver.FileServer.Share:input_type -> fileserver.ShareRequest
-	38, // 47: fileserver.FileServer.Unshare:input_type -> fileserver.UnshareRequest
-	42, // 48: fileserver.FileServer.SetQuota:input_type -> fileserver.SetQuotaRequest
-	41, // 49: fileserver.FileServer.RegisterClient:output_type -> fileserver.RegisterClientResponse
-	45, // 50: fileserver.FileServer.UnregisterClient:output_type -> fileserver.UnregisterClientResponse
-	4,  // 51: fileserver.FileServer.CreateFile:output_type -> fileserver.CreateFileResponse
-	6,  // 52: fileserver.FileServer.OpenFile:output_type -> fileserver.OpenFileResponse
-	8,  // 53: fileserver.FileServer.ReadFile:output_type -> fileserver.ReadFileResponse
-	10, // 54: fileserver.FileServer.WriteFile:output_type -> fileserver.WriteFileResponse
-	12, // 55: fileserver.FileServer.CloseFile:output_type -> fileserver.CloseFileResponse
-	14, // 56: fileserver.FileServer.DeleteFile:output_type -> fileserver.DeleteFileResponse
-	16, // 57: fileserver.FileServer.TrashFile:output_type -> fileserver.TrashFileResponse
-	18, // 58: fileserver.FileServer.RestoreFile:output_type -> fileserver.RestoreFileResponse
-	20, // 59: fileserver.FileServer.ShowTrash:output_type -> fileserver.ShowTrashResponse
-	22, // 60: fileserver.FileServer.GetAttr:output_type -> fileserver.GetAttrResponse
-	29, // 61: fileserver.FileServer.ListDir:output_type -> fileserver.ListDirResponse
-	31, // 62: fileserver.FileServer.Lookup:output_type -> fileserver.LookupResponse
-	24, // 63: fileserver.FileServer.Path:output_type -> fileserver.PathResponse
-	26, // 64: fileserver.FileServer.ChangeDir:output_type -> fileserver.ChangeDirResponse
-	33, // 65: fileserver.FileServer.UploadFile:output_type -> fileserver.UploadFileResponse
-	35, // 66: fileserver.FileServer.DownloadFile:output_type -> fileserver.DownloadFileResponse
-	37, // 67: fileserver.FileServer.Share:output_type -> fileserver.ShareResponse
-	39, // 68: fileserver.FileServer.Unshare:output_type -> fileserver.UnshareResponse
-	43, // 69: fileserver.FileServer.SetQuota:output_type -> fileserver.SetQuotaResponse
-	49, // [49:70] is the sub-list for method output_type
-	28, // [28:49] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	29, // 20: fileserver.ListDirResponse.entries:type_name -> fileserver.DirEntry
+	2,  // 21: fileserver.LookupRequest.parent_fid:type_name -> fileserver.FID
+	2,  // 22: fileserver.LookupResponse.fid:type_name -> fileserver.FID
+	2,  // 23: fileserver.UploadFileRequest.parentFid:type_name -> fileserver.FID
+	2,  // 24: fileserver.DownloadFileRequest.parentFid:type_name -> fileserver.FID
+	2,  // 25: fileserver.ShareRequest.fid:type_name -> fileserver.FID
+	2,  // 26: fileserver.UnshareRequest.fid:type_name -> fileserver.FID
+	2,  // 27: fileserver.RegisterClientResponse.user_root_fid:type_name -> fileserver.FID
+	2,  // 28: fileserver.WatchEventsRequest.current_dir:type_name -> fileserver.FID
+	1,  // 29: fileserver.WatchEvent.type:type_name -> fileserver.WatchEventType
+	2,  // 30: fileserver.WatchEvent.fid:type_name -> fileserver.FID
+	41, // 31: fileserver.FileServer.RegisterClient:input_type -> fileserver.RegisterClientRequest
+	45, // 32: fileserver.FileServer.UnregisterClient:input_type -> fileserver.UnregisterClientRequest
+	4,  // 33: fileserver.FileServer.CreateFile:input_type -> fileserver.CreateFileRequest
+	6,  // 34: fileserver.FileServer.OpenFile:input_type -> fileserver.OpenFileRequest
+	8,  // 35: fileserver.FileServer.ReadFile:input_type -> fileserver.ReadFileRequest
+	10, // 36: fileserver.FileServer.WriteFile:input_type -> fileserver.WriteFileRequest
+	12, // 37: fileserver.FileServer.CloseFile:input_type -> fileserver.CloseFileRequest
+	14, // 38: fileserver.FileServer.DeleteFile:input_type -> fileserver.DeleteFileRequest
+	16, // 39: fileserver.FileServer.TrashFile:input_type -> fileserver.TrashFileRequest
+	18, // 40: fileserver.FileServer.RestoreFile:input_type -> fileserver.RestoreFileRequest
+	20, // 41: fileserver.FileServer.ShowTrash:input_type -> fileserver.ShowTrashRequest
+	22, // 42: fileserver.FileServer.GetAttr:input_type -> fileserver.GetAttrRequest
+	28, // 43: fileserver.FileServer.ListDir:input_type -> fileserver.ListDirRequest
+	31, // 44: fileserver.FileServer.Lookup:input_type -> fileserver.LookupRequest
+	24, // 45: fileserver.FileServer.Path:input_type -> fileserver.PathRequest
+	26, // 46: fileserver.FileServer.ChangeDir:input_type -> fileserver.ChangeDirRequest
+	33, // 47: fileserver.FileServer.UploadFile:input_type -> fileserver.UploadFileRequest
+	35, // 48: fileserver.FileServer.DownloadFile:input_type -> fileserver.DownloadFileRequest
+	37, // 49: fileserver.FileServer.Share:input_type -> fileserver.ShareRequest
+	39, // 50: fileserver.FileServer.Unshare:input_type -> fileserver.UnshareRequest
+	43, // 51: fileserver.FileServer.SetQuota:input_type -> fileserver.SetQuotaRequest
+	47, // 52: fileserver.FileServer.WatchEvents:input_type -> fileserver.WatchEventsRequest
+	42, // 53: fileserver.FileServer.RegisterClient:output_type -> fileserver.RegisterClientResponse
+	46, // 54: fileserver.FileServer.UnregisterClient:output_type -> fileserver.UnregisterClientResponse
+	5,  // 55: fileserver.FileServer.CreateFile:output_type -> fileserver.CreateFileResponse
+	7,  // 56: fileserver.FileServer.OpenFile:output_type -> fileserver.OpenFileResponse
+	9,  // 57: fileserver.FileServer.ReadFile:output_type -> fileserver.ReadFileResponse
+	11, // 58: fileserver.FileServer.WriteFile:output_type -> fileserver.WriteFileResponse
+	13, // 59: fileserver.FileServer.CloseFile:output_type -> fileserver.CloseFileResponse
+	15, // 60: fileserver.FileServer.DeleteFile:output_type -> fileserver.DeleteFileResponse
+	17, // 61: fileserver.FileServer.TrashFile:output_type -> fileserver.TrashFileResponse
+	19, // 62: fileserver.FileServer.RestoreFile:output_type -> fileserver.RestoreFileResponse
+	21, // 63: fileserver.FileServer.ShowTrash:output_type -> fileserver.ShowTrashResponse
+	23, // 64: fileserver.FileServer.GetAttr:output_type -> fileserver.GetAttrResponse
+	30, // 65: fileserver.FileServer.ListDir:output_type -> fileserver.ListDirResponse
+	32, // 66: fileserver.FileServer.Lookup:output_type -> fileserver.LookupResponse
+	25, // 67: fileserver.FileServer.Path:output_type -> fileserver.PathResponse
+	27, // 68: fileserver.FileServer.ChangeDir:output_type -> fileserver.ChangeDirResponse
+	34, // 69: fileserver.FileServer.UploadFile:output_type -> fileserver.UploadFileResponse
+	36, // 70: fileserver.FileServer.DownloadFile:output_type -> fileserver.DownloadFileResponse
+	38, // 71: fileserver.FileServer.Share:output_type -> fileserver.ShareResponse
+	40, // 72: fileserver.FileServer.Unshare:output_type -> fileserver.UnshareResponse
+	44, // 73: fileserver.FileServer.SetQuota:output_type -> fileserver.SetQuotaResponse
+	48, // 74: fileserver.FileServer.WatchEvents:output_type -> fileserver.WatchEvent
+	53, // [53:75] is the sub-list for method output_type
+	31, // [31:53] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_api_fileserver_fileserver_proto_init() }
@@ -3118,8 +3298,8 @@ func file_api_fileserver_fileserver_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_fileserver_fileserver_proto_rawDesc), len(file_api_fileserver_fileserver_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   45,
+			NumEnums:      2,
+			NumMessages:   47,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -17,6 +17,7 @@ import (
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -55,12 +56,10 @@ func WithAuthToken(token string) ClientOption {
 type Client struct {
 	username      string
 	authToken     string
-	sessionToken  string
 	root_user     string
 	root_path     string
 	display_name  string
 	clientID      string
-	callbackAddr  string
 	rootFID       *domain.FID
 	currentFID    *domain.FID
 	serverConn    pb.FileServerClient
@@ -69,13 +68,21 @@ type Client struct {
 	serverName    string             // optional TLS SNI override
 	resolver      *DiscoveryResolver // dynamic Gist discovery resolver
 	cacheHandler  *CacheHandler
-	stopCallback  func() error
-	notifyWriter  io.Writer // readline-aware writer for notification messages
 
-	// Callbacks arrive on gRPC goroutines, but only the shell goroutine may touch the
-	// cache tree. FIDs wait here until the next command applies them.
-	invalidMu sync.Mutex
-	invalid   []*domain.FID
+	watch *watch // the open change stream, see watch.go
+
+	// dirMu keeps the fileserver's idea of the current directory in step with currentFID,
+	// which the shell changes and the watch goroutine reads.
+	dirMu sync.Mutex
+
+	// mu guards the fields below, which the shell and the watch goroutine share. Only the
+	// shell may touch the cache tree, so changes wait here for the next command.
+	mu           sync.Mutex
+	sessionToken string
+	notifyWriter io.Writer     // readline-aware writer for notification messages
+	live         bool          // the change stream is open, so unannounced changes are impossible
+	reloadDir    bool          // changes may have been missed, reload the whole directory
+	invalid      []*domain.FID // files and directories reported as changed
 }
 
 // Shared Roots with the user
@@ -122,35 +129,25 @@ func (c *Client) AuthToken() string {
 	return c.authToken
 }
 
-// AttachCacheHandler wires cache invalidation callbacks to the active cache handler.
+// AttachCacheHandler wires the client to the active cache handler.
 func (c *Client) AttachCacheHandler(cacheHandler *CacheHandler) {
 	c.cacheHandler = cacheHandler
-}
-
-func (c *Client) queueInvalidations(fids ...*domain.FID) {
-	c.invalidMu.Lock()
-	defer c.invalidMu.Unlock()
-	c.invalid = append(c.invalid, fids...)
-}
-
-func (c *Client) takeInvalidations() []*domain.FID {
-	c.invalidMu.Lock()
-	defer c.invalidMu.Unlock()
-	fids := c.invalid
-	c.invalid = nil
-	return fids
 }
 
 // SetNotifyWriter provides a readline-aware writer so notifications correctly
 // redraw the prompt instead of overwriting it.
 func (c *Client) SetNotifyWriter(w io.Writer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.notifyWriter = w
 }
 
 // Notify prints a notification message. If a readline-aware writer is set it
 // uses that (which redraws the prompt); otherwise it falls back to os.Stdout.
 func (c *Client) Notify(format string, args ...interface{}) {
+	c.mu.Lock()
 	w := c.notifyWriter
+	c.mu.Unlock()
 	if w == nil {
 		w = os.Stdout
 	}
@@ -172,14 +169,7 @@ func (c *Client) SetRootPath(display_name, path string) {
 
 // Connect connects to a file server and gets user root and files/dir in the root
 func (c *Client) Connect(serverAddress string) (*domain.FID, error) {
-	if c.stopCallback == nil {
-		callbackAddr, stopFn, err := c.startCallbackServer()
-		if err != nil {
-			return nil, fmt.Errorf("failed to start callback server: %w", err)
-		}
-		c.callbackAddr = callbackAddr
-		c.stopCallback = stopFn
-	}
+	c.stopWatch()
 
 	// TLS configuration
 	var opts []grpc.DialOption
@@ -215,29 +205,15 @@ func (c *Client) Connect(serverAddress string) (*domain.FID, error) {
 		opts = append(opts, grpc.WithInsecure())
 	}
 
-	if c.authToken != "" || c.sessionToken != "" {
-		authUnary := func(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
-			token := c.sessionToken
-			if token == "" || strings.HasSuffix(method, "RegisterClient") {
-				token = c.authToken
-			}
-			if token != "" {
-				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
-			}
-			return invoker(ctx, method, req, reply, cc, callOpts...)
-		}
-		authStream := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
-			token := c.sessionToken
-			if token == "" {
-				token = c.authToken
-			}
-			if token != "" {
-				ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
-			}
-			return streamer(ctx, desc, cc, method, callOpts...)
-		}
-		opts = append(opts, grpc.WithChainUnaryInterceptor(authUnary), grpc.WithChainStreamInterceptor(authStream))
-	}
+	opts = append(opts,
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: pingInterval, Timeout: pingTimeout}),
+		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
+			return invoker(c.withIdentity(ctx, method), method, req, reply, cc, callOpts...)
+		}),
+		grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, callOpts ...grpc.CallOption) (grpc.ClientStream, error) {
+			return streamer(c.withIdentity(ctx, method), desc, cc, method, callOpts...)
+		}),
+	)
 
 	// Connect to server
 	conn, err := grpc.NewClient(serverAddress, opts...)
@@ -249,59 +225,68 @@ func (c *Client) Connect(serverAddress string) (*domain.FID, error) {
 	c.serverConn = pb.NewFileServerClient(conn)
 
 	// Register and get root FID
-	resp, err := c.serverConn.RegisterClient(context.Background(), &pb.RegisterClientRequest{
-		ClientId:        c.clientID,
-		CallbackAddress: c.callbackAddr,
-		Username:        c.username,
-		RootUser:        c.root_user,
-		RootPath:        c.root_path,
+	rootFID, err := c.register(context.Background(), c.serverConn)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("[AUTH] Established authenticated session with server")
+
+	c.rootFID = rootFID
+	c.currentFID = rootFID
+	c.startWatch()
+	return c.currentFID, nil
+}
+
+// withIdentity attaches the client ID and the login token to an outgoing call.
+func (c *Client) withIdentity(ctx context.Context, method string) context.Context {
+	ctx = metadata.AppendToOutgoingContext(ctx, domain.ClientIDHeader, c.clientID)
+	c.mu.Lock()
+	token := c.sessionToken
+	c.mu.Unlock()
+	if token == "" || strings.HasSuffix(method, "RegisterClient") {
+		token = c.authToken
+	}
+	if token != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+token)
+	}
+	return ctx
+}
+
+// register logs in to the fileserver and returns the root FID.
+func (c *Client) register(ctx context.Context, conn pb.FileServerClient) (*domain.FID, error) {
+	resp, err := conn.RegisterClient(ctx, &pb.RegisterClientRequest{
+		ClientId: c.clientID,
+		Username: c.username,
+		RootUser: c.root_user,
+		RootPath: c.root_path,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to register: %w", err)
 	}
-
 	if !resp.Success {
 		return nil, fmt.Errorf("registration failed: %s", resp.Error)
 	}
-
-	if resp.SessionToken != "" {
-		c.sessionToken = resp.SessionToken
-		log.Printf("[AUTH] Established authenticated session with server")
+	rootFID := domain.FIDFromProto(resp.UserRootFid)
+	if rootFID == nil {
+		return nil, fmt.Errorf("server returned nil root FID")
 	}
-
-	c.rootFID = domain.FIDFromProto(resp.UserRootFid)
-	c.currentFID = c.rootFID
-	return c.currentFID, nil
+	if resp.SessionToken != "" {
+		c.mu.Lock()
+		c.sessionToken = resp.SessionToken
+		c.mu.Unlock()
+	}
+	return rootFID, nil
 }
 
 // ReRegister re-establishes the client session with the fileserver.
-// This restores the server-side session (for callbacks) and verifies
-// that the root FID hasn't changed.
+// This restores the login and verifies that the root FID hasn't changed.
 func (c *Client) ReRegister() error {
 	if c.serverConn == nil {
 		return fmt.Errorf("not connected to fileserver")
 	}
-	resp, err := c.serverConn.RegisterClient(context.Background(), &pb.RegisterClientRequest{
-		ClientId:        c.clientID,
-		CallbackAddress: c.callbackAddr,
-		Username:        c.username,
-		RootUser:        c.root_user,
-		RootPath:        c.root_path,
-	})
+	newRootFID, err := c.register(context.Background(), c.serverConn)
 	if err != nil {
-		return fmt.Errorf("re-registration RPC failed: %w", err)
-	}
-	if !resp.Success {
-		return fmt.Errorf("re-registration failed: %s", resp.Error)
-	}
-
-	newRootFID := domain.FIDFromProto(resp.UserRootFid)
-	if newRootFID == nil {
-		return fmt.Errorf("server returned nil root FID")
-	}
-
-	if resp.SessionToken != "" {
-		c.sessionToken = resp.SessionToken
+		return err
 	}
 
 	c.rootFID = newRootFID
@@ -309,22 +294,17 @@ func (c *Client) ReRegister() error {
 		c.cacheHandler.root.fid = newRootFID
 	}
 
-	// If current directory is not root (e.g. user was in a subdirectory),
-	// sync the server-side session's currentDirFID to our current directory.
-	if c.currentFID != nil && c.rootFID != nil && c.currentFID.String() != c.rootFID.String() {
-		_, _ = c.ChangeDirectory(".")
-	}
-
+	c.retryWatch()
 	return nil
 }
 
 // Disconnect gracefully unregisters the client from the fileserver, closes the gRPC connection,
-// and shuts down the callback listener.
+// and stops watching for changes.
 func (c *Client) Disconnect() {
 	if c == nil {
 		return
 	}
-	c.sessionToken = ""
+	c.stopWatch()
 	if c.serverConn != nil && c.username != "" {
 		func() {
 			defer func() { _ = recover() }()
@@ -341,10 +321,9 @@ func (c *Client) Disconnect() {
 		_ = c.grpcConn.Close()
 		c.grpcConn = nil
 	}
-	if c.stopCallback != nil {
-		_ = c.stopCallback()
-		c.stopCallback = nil
-	}
+	c.mu.Lock()
+	c.sessionToken = ""
+	c.mu.Unlock()
 }
 
 // Share another user the root dir only if current user is owner
@@ -403,6 +382,8 @@ func (c *Client) Path() (string, error) {
 
 // CreateDirectory changes the current directory
 func (c *Client) ChangeDirectory(relative_path string) (domain.FID, error) {
+	c.dirMu.Lock()
+	defer c.dirMu.Unlock()
 	resp, err := c.serverConn.ChangeDir(context.Background(), &pb.ChangeDirRequest{
 		Fid:     c.currentFID.ToProto(),
 		RootFid: c.rootFID.ToProto(),
@@ -421,6 +402,8 @@ func (c *Client) ChangeDirectory(relative_path string) (domain.FID, error) {
 }
 
 func (c *Client) ChangeCurrentFID(fid *domain.FID) {
+	c.dirMu.Lock()
+	defer c.dirMu.Unlock()
 	c.currentFID = fid
 }
 
@@ -642,13 +625,12 @@ func (c *Client) GetFIDForPath(path string) (*domain.FID, error) {
 		return nil, fmt.Errorf("access denied: use show_trash to view trash contents")
 	}
 
-	// ChangeDir also moves this session on the fileserver. Move it back, or callbacks
-	// for the directory the user is really in stop arriving.
-	defer func() { _, _ = c.ChangeDirectory(".") }()
 	resp, err := c.serverConn.ChangeDir(context.Background(), &pb.ChangeDirRequest{
 		Fid:     c.currentFID.ToProto(),
 		RootFid: c.rootFID.ToProto(),
 		Path:    path,
+		// Only look the path up. The user stays where they are.
+		ResolveOnly: true,
 	})
 	if err != nil {
 		return nil, err

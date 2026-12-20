@@ -9,21 +9,27 @@ import (
 	"testing"
 	"time"
 
-	cbpb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/callback"
 	fspb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
 
-// setupUnreachableClient returns a client in its root, which holds docs/ and a cached notes.txt.
-// Its callback listener is down, so each test decides which invalidations arrive.
-func setupUnreachableClient(t *testing.T) (*CacheHandler, *Client) {
+// muteWatch stops change notices while the client still believes its stream is open.
+func muteWatch(c *Client) {
+	c.stopWatch()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.live, c.reloadDir, c.invalid = true, false, nil
+}
+
+// setupMutedClient returns a client in its root, which holds docs/ and a cached notes.txt.
+// Real notices are muted, so each test decides which ones arrive.
+func setupMutedClient(t *testing.T) (*CacheHandler, *Client) {
 	t.Helper()
 	t.Cleanup(withTempWorkingDir(t))
 	h, c, cleanup := setupCacheHandlerTest(t)
 	t.Cleanup(cleanup)
 	c.AttachCacheHandler(h)
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	muteWatch(c)
 	requireRead(t, h, "notes.txt", "original payload")
 	return h, c
 }
@@ -56,13 +62,8 @@ func remoteWrite(t *testing.T, c *Client, name, data string) *domain.FID {
 	return domain.FIDFromProto(created.Fid)
 }
 
-func deliver(t *testing.T, c *Client, fid *domain.FID, event uint64) {
-	t.Helper()
-	resp, err := (&callbackServer{client: c}).Invalidate(context.Background(),
-		&cbpb.InvalidateRequest{Fid: fid.ToProto(), NewVersion: event})
-	if err != nil || !resp.Success {
-		t.Fatalf("Invalidate failed: resp=%+v err=%v", resp, err)
-	}
+func deliver(c *Client, fid *domain.FID, event fspb.WatchEventType) {
+	c.handleEvent(&fspb.WatchEvent{Type: event, Fid: fid.ToProto()})
 }
 
 func listed(t *testing.T, h *CacheHandler, name string) bool {
@@ -79,11 +80,11 @@ func listed(t *testing.T, h *CacheHandler, name string) bool {
 	return false
 }
 
-// Callbacks only cover the current directory, so a copy cached before leaving it cannot be trusted.
+// Notices only cover the current directory, so a copy cached before leaving it cannot be trusted.
 func TestReadAfterReturningToDirectoryIsFresh(t *testing.T) {
 	for _, back := range []string{"..", "/"} {
 		t.Run("cd "+back, func(t *testing.T) {
-			h, c := setupUnreachableClient(t)
+			h, c := setupMutedClient(t)
 			if err := h.ChangeDirectory("docs"); err != nil {
 				t.Fatal(err)
 			}
@@ -96,8 +97,8 @@ func TestReadAfterReturningToDirectoryIsFresh(t *testing.T) {
 	}
 }
 
-func TestReadAfterRefreshIsFreshWhenCallbackWasMissed(t *testing.T) {
-	h, c := setupUnreachableClient(t)
+func TestReadAfterRefreshIsFreshWhenNoticeWasMissed(t *testing.T) {
+	h, c := setupMutedClient(t)
 	remoteWrite(t, c, "notes.txt", "modified payload")
 	if err := h.Refresh(); err != nil {
 		t.Fatal(err)
@@ -105,13 +106,13 @@ func TestReadAfterRefreshIsFreshWhenCallbackWasMissed(t *testing.T) {
 	requireRead(t, h, "notes.txt", "modified payload")
 }
 
-func TestListingFollowsCallbacksWithoutRefresh(t *testing.T) {
-	h, c := setupUnreachableClient(t)
+func TestListingFollowsNoticesWithoutRefresh(t *testing.T) {
+	h, c := setupMutedClient(t)
 
 	remoteWrite(t, c, "new.txt", "new")
-	deliver(t, c, c.rootFID, callbackEventDirNewFile)
+	deliver(c, c.rootFID, fspb.WatchEventType_WATCH_ENTRY_ADDED)
 	if !listed(t, h, "new.txt") {
-		t.Fatal("new.txt is missing after its callback")
+		t.Fatal("new.txt is missing after its notice")
 	}
 
 	resp, err := c.serverConn.DeleteFile(context.Background(), &fspb.DeleteFileRequest{
@@ -120,18 +121,18 @@ func TestListingFollowsCallbacksWithoutRefresh(t *testing.T) {
 	if err != nil || !resp.Success {
 		t.Fatalf("remote delete failed: resp=%+v err=%v", resp, err)
 	}
-	deliver(t, c, c.rootFID, callbackEventFileDeleted)
+	deliver(c, c.rootFID, fspb.WatchEventType_WATCH_ENTRY_REMOVED)
 	if _, err := h.ReadFile("notes.txt"); err == nil {
 		t.Fatal("a deleted file is still readable from the cache")
 	}
 	if listed(t, h, "notes.txt") {
-		t.Fatal("notes.txt is still listed after its callback")
+		t.Fatal("notes.txt is still listed after its notice")
 	}
 }
 
-// A recreated file has a new FID, so its update callback does not match the cached entry.
+// A recreated file has a new FID, so its update notice does not match the cached entry.
 func TestReadAfterRemoteDeleteAndRecreateIsFresh(t *testing.T) {
-	h, c := setupUnreachableClient(t)
+	h, c := setupMutedClient(t)
 	resp, err := c.serverConn.DeleteFile(context.Background(), &fspb.DeleteFileRequest{
 		Fid: h.curr.children["notes.txt"].fid.ToProto(), RootUser: "alice",
 	})
@@ -139,13 +140,13 @@ func TestReadAfterRemoteDeleteAndRecreateIsFresh(t *testing.T) {
 		t.Fatalf("remote delete failed: resp=%+v err=%v", resp, err)
 	}
 	fid := remoteWrite(t, c, "notes.txt", "recreated payload")
-	deliver(t, c, c.rootFID, callbackEventFileDeleted)
-	deliver(t, c, c.rootFID, callbackEventDirNewFile)
-	deliver(t, c, fid, callbackEventFileUpdated)
+	deliver(c, c.rootFID, fspb.WatchEventType_WATCH_ENTRY_REMOVED)
+	deliver(c, c.rootFID, fspb.WatchEventType_WATCH_ENTRY_ADDED)
+	deliver(c, fid, fspb.WatchEventType_WATCH_FILE_UPDATED)
 	requireRead(t, h, "notes.txt", "recreated payload")
 }
 
-// The path is resolved with ChangeDir, which also moves where the fileserver thinks the client is.
+// Resolving the path must not move where the fileserver thinks the client is.
 func TestDownloadByPathKeepsCurrentDirectoryNotifications(t *testing.T) {
 	t.Cleanup(withTempWorkingDir(t))
 	fsAddr, _, cleanup := startTestFileServerGRPC(t, "")
@@ -171,7 +172,9 @@ func TestDownloadByPathKeepsCurrentDirectoryNotifications(t *testing.T) {
 	if err := alice.Download("docs/a.txt"); err != nil {
 		t.Fatal(err)
 	}
-	remoteWrite(t, alice, "late.txt", "late")
+	other := connectTestClient(t, "alice", "alice", fsAddr)
+	t.Cleanup(other.Disconnect)
+	remoteWrite(t, other, "late.txt", "late")
 	select {
 	case got := <-notices:
 		if !strings.Contains(got, "[NOTIFY]") {
@@ -189,17 +192,16 @@ func (w chanWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Run with -race: callbacks arrive on gRPC goroutines while the shell walks the same tree.
-func TestCallbacksDuringCommands(t *testing.T) {
-	h, c := setupUnreachableClient(t)
+// Run with -race: notices arrive on another goroutine while the shell walks the same tree.
+func TestNoticesDuringCommands(t *testing.T) {
+	h, c := setupMutedClient(t)
 	c.SetNotifyWriter(io.Discard)
-	s := &callbackServer{client: c}
-	req := &cbpb.InvalidateRequest{Fid: h.curr.children["notes.txt"].fid.ToProto(), NewVersion: callbackEventFileUpdated}
+	fid := h.curr.children["notes.txt"].fid
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for i := 0; i < 50; i++ {
-			_, _ = s.Invalidate(context.Background(), req)
+			deliver(c, fid, fspb.WatchEventType_WATCH_FILE_UPDATED)
 		}
 	}()
 	for i := 0; i < 20; i++ {

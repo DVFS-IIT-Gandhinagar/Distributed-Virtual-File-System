@@ -138,7 +138,7 @@ Renders an indented tree visualization of the client's in-memory CNode cache.
 #### `refresh`
 Forces an immediate re-fetch of current directory metadata from the FileServer, re-synchronizing the local cache tree.
 - **Syntax**: `refresh`
-- **Session Auto-Recovery**: Also re-establishes client session registration (`ReRegister()`) with the FileServer, restoring push notification callbacks without restarting the client if the FileServer had crashed and rebooted.
+- **Session Auto-Recovery**: Also re-establishes client session registration (`ReRegister()`) with the FileServer, and reopens the change stream right away if it is down. The client also does both by itself in the background.
 
 #### `clear`
 Clears the terminal screen buffer.
@@ -290,9 +290,9 @@ Exits the client gracefully.
 - **Behavior**:
   1. Clears local UUID cache files via `ClearCache()`.
   2. Dispatches `UnregisterClient` gRPC RPC to the FileServer, immediately removing the active session and decrementing the active connections counter.
-  3. Closes background callback listeners and exits cleanly.
+  3. Closes the change stream and exits cleanly.
 
 ## Diagrams
 
-For visual architecture maps, sequence diagrams, and flowcharts describing the client shell, callback handlers, and interactive state lifecycle, please refer to:
+For visual architecture maps, sequence diagrams, and flowcharts describing the client shell, change notices, and interactive state lifecycle, please refer to:
 - [Client System Architecture Diagrams](./diagrams/client_system.md)

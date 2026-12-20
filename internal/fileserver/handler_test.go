@@ -309,6 +309,10 @@ func TestHandlerUnregisterClient(t *testing.T) {
 		t.Fatalf("RegisterClient failed: %v", err)
 	}
 
+	if _, err := fs.addWatcher("client-1", "alice", domain.FIDFromProto(regResp.UserRootFid)); err != nil {
+		t.Fatalf("addWatcher failed: %v", err)
+	}
+
 	// Verify session active in metrics
 	m1 := fs.CollectMetrics()
 	if m1.ActiveConnections != 1 || len(m1.ActiveUsers) != 1 || m1.ActiveUsers[0] != "alice" {
