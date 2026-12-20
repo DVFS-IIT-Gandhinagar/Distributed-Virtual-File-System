@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
 
-const inodeIndexFilename = ".dvfs_inodes_index.json"
+const inodeIndexFilename = domain.InodeIndexFilename
 
 // restartIDGap is how many IDs each start skips. A power cut can lose the last seconds of the index,
 // and an ID given out in them must never come to mean another file.

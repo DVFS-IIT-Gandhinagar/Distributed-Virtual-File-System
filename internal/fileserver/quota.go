@@ -7,10 +7,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+
+	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
 
 const (
-	quotaConfigFile     = "quota_config.json"
+	quotaConfigFile     = domain.QuotaConfigFile
 	defaultStorageQuota = 16 * 1024 * 1024 * 1024 // 16 GiB default per user
 )
 

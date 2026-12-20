@@ -512,6 +512,9 @@ func (c *Client) Upload(localPath string) (*domain.FID, error) {
 // UploadAs uploads a file or a directory recursively under the given name. A file that already has
 // the name is replaced, and an existing directory is merged with the uploaded one.
 func (c *Client) UploadAs(localPath, name string) (*domain.FID, error) {
+	if err := domain.CheckName(name); err != nil {
+		return nil, fmt.Errorf("cannot upload %s as %q: %w", localPath, name, err)
+	}
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return nil, err
@@ -534,10 +537,10 @@ func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) 
 		Type:     pb.InodeType_DIRECTORY,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create directory %s: %w", name, err)
+		return nil, fmt.Errorf("failed to create directory %s: %w", localPath, err)
 	}
 	if !resp.Success {
-		return nil, fmt.Errorf("server error creating directory %s: %s", name, resp.Error)
+		return nil, fmt.Errorf("server error creating directory %s: %s", localPath, resp.Error)
 	}
 
 	dirFID := domain.FIDFromProto(resp.Fid)
@@ -550,6 +553,11 @@ func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) 
 
 	for _, entry := range entries {
 		fullPath := filepath.Join(localPath, entry.Name())
+		if err := domain.CheckName(entry.Name()); err != nil {
+			// The user can rename it locally. Renaming it here could clash with another file.
+			c.Notify("Skipped %s: %v\n", fullPath, err)
+			continue
+		}
 		upload := c.uploadFileInternal
 		switch {
 		case entry.IsDir():
@@ -561,7 +569,10 @@ func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) 
 			continue
 		}
 		if _, err := upload(fullPath, entry.Name(), dirFID); err != nil {
-			return nil, err
+			if entry.IsDir() {
+				return nil, err // it names the file that failed
+			}
+			return nil, fmt.Errorf("%s: %w", fullPath, err)
 		}
 	}
 

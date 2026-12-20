@@ -16,7 +16,7 @@ type ACLMetadata struct {
 	Shared []string `json:"shared"`
 }
 
-const aclFileName = ".acl"
+const aclFileName = domain.ACLFileName
 
 // getACLPath returns the path to the ACL file for a given username
 func (fs *FileServer) getACLPath(path string) string {

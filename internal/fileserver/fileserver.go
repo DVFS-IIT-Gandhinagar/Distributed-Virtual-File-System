@@ -54,7 +54,7 @@ type sharedDirSnapshot struct {
 	users []string
 }
 
-const trashDirName = ".trash"
+const trashDirName = domain.TrashDirName
 const storageQuota uint64 = defaultStorageQuota // backwards-compatibility alias for tests
 const trashNavigationDeniedMsg = "access denied: use show_trash to view trash contents"
 
@@ -1412,14 +1412,12 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	log.Printf("Creating %s with name %s under parent FID %s", fileType.String(), name, parentFID.String())
-	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.Contains(name, "\\") || filepath.Clean(name) != name || filepath.IsAbs(name) || filepath.Base(name) != name {
-		return nil, fmt.Errorf("invalid filename: path separators and traversal components not allowed: %s", name)
+	if err := domain.CheckName(name); err != nil {
+		return nil, fmt.Errorf("cannot create %q: %w", name, err)
 	}
-	// Windows ignores case and trailing dots and spaces, so there .ACL and ".acl." name .acl too.
-	reserved := strings.ToLower(strings.TrimRight(name, ". "))
-	if reserved == trashDirName || reserved == inodeIndexFilename || reserved == quotaConfigFile || strings.HasPrefix(reserved, ".dvfs_") ||
-		reserved == aclFileName || reserved == aclFileName+".tmp" { // SaveACL writes both
-		return nil, fmt.Errorf("reserved system filename cannot be created by user: %s", name)
+	// What this server's OS reads as a path, such as C:x on Windows.
+	if filepath.Clean(name) != name || filepath.IsAbs(name) || filepath.Base(name) != name {
+		return nil, fmt.Errorf("cannot create %q: this server reads it as a path", name)
 	}
 	// check if already exists in parent
 	parentInode, err := fs.GetInode(parentFID)

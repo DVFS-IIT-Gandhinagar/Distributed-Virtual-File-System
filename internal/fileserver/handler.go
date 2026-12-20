@@ -508,12 +508,12 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 		}, nil
 	}
 
-	if strings.Contains(req.Name, "/") || strings.Contains(req.Name, "\\") || req.Name == ".." || req.Name == "." || filepath.Clean(req.Name) != req.Name || filepath.IsAbs(req.Name) {
-		log.Printf("CreateFile: error - nested paths are not supported")
-		opErr = errors.New("nested paths are not supported")
+	if err := domain.CheckName(req.Name); err != nil {
+		opErr = fmt.Errorf("cannot create %q: %w", req.Name, err)
+		log.Printf("CreateFile: %v", opErr)
 		return &pb.CreateFileResponse{
 			Success: false,
-			Error:   "nested paths are not supported",
+			Error:   opErr.Error(),
 		}, nil
 	}
 

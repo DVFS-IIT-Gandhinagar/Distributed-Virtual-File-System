@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -279,6 +280,82 @@ func TestClientUploadFolderWithLinks(t *testing.T) {
 	want := map[string]uint64{"lib": uint64(len("module")), "python": uint64(len("interpreter"))}
 	if !maps.Equal(got, want) {
 		t.Fatalf("uploaded folder holds %v, want %v", got, want)
+	}
+}
+
+// A name the server can't store must not stop a folder upload, and the user must learn which file.
+func TestClientUploadFolderWithNamesTheServerRefuses(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "photos")
+	if err := os.MkdirAll(local, 0755); err != nil {
+		t.Fatal(err)
+	}
+	bad := []string{`back\slash.jpg`, "caf\xe9.jpg", ".acl", ".Trash"}
+	for _, name := range append([]string{"a.jpg", "z.jpg"}, bad...) {
+		_ = os.WriteFile(filepath.Join(local, name), []byte("jpeg"), 0644)
+	}
+	// Windows refuses a backslash and stores bytes that are not UTF-8 under another name.
+	stored, err := os.ReadDir(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused []string
+	for _, e := range stored {
+		if slices.Contains(bad, e.Name()) {
+			refused = append(refused, filepath.Join(local, e.Name()))
+		} else if e.Name() != "a.jpg" && e.Name() != "z.jpg" {
+			_ = os.Remove(filepath.Join(local, e.Name()))
+		}
+	}
+
+	fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "")
+	defer cleanupFS()
+	c := connectTestClient(t, "alice", "alice", fsAddr)
+	var notes strings.Builder
+	c.SetNotifyWriter(&notes)
+	dir, err := c.Upload(local)
+	if err != nil {
+		t.Fatalf("Upload failed: %v", err)
+	}
+
+	files, err := c.ListFilesAt(dir)
+	if err != nil {
+		t.Fatalf("ListFilesAt failed: %v", err)
+	}
+	var got []string
+	for _, f := range files {
+		got = append(got, f.Name)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"a.jpg", "z.jpg"}) {
+		t.Fatalf("uploaded folder holds %q, want a.jpg and z.jpg", got)
+	}
+	for _, path := range refused {
+		if !strings.Contains(notes.String(), path) {
+			t.Errorf("no note names %q; notes:\n%s", path, notes.String())
+		}
+	}
+}
+
+// Any other failure inside a folder must say which file it was.
+func TestClientUploadFolderErrorNamesTheFile(t *testing.T) {
+	failData := grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, failNamedStream{ss, "b.jpg"})
+	})
+	fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "", failData)
+	defer cleanupFS()
+	c := connectTestClient(t, "alice", "alice", fsAddr)
+
+	local := filepath.Join(t.TempDir(), "photos")
+	broken := filepath.Join(local, "sub", "b.jpg")
+	if err := os.MkdirAll(filepath.Dir(broken), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(broken, []byte("jpeg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Upload(local)
+	if err == nil || !strings.Contains(err.Error(), broken) {
+		t.Fatalf("expected an error naming %s, got %v", broken, err)
 	}
 }
 
