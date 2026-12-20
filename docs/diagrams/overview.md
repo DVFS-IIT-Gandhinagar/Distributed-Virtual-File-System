@@ -140,12 +140,12 @@ sequenceDiagram
     FileServer->>InodeStore: GetOrAssign path -> inodeID
     loop Chunk loop (4MB each)
         DVFSClient->>FileServer: chunk bytes
-        FileServer->>FileServer: write chunk to disk, DiskSafetyBuffer check
+        FileServer->>FileServer: append chunk to staged file, quota and DiskSafetyBuffer check
     end
     DVFSClient->>FileServer: send EOF
-    FileServer->>FileServer: SHA256 verify, update inode size
-    FileServer->>CallbackSender: notifyNewFileInDir (event 2)
-    CallbackSender->>PeerClient: Invalidate{new_version=2}
+    FileServer->>FileServer: rename staged file into place, update inode size
+    FileServer->>CallbackSender: NotifyFileUpdated (event 1)
+    CallbackSender->>PeerClient: Invalidate{new_version=1}
     FileServer->>DVFSClient: UploadFileResponse{success:true}
 ```
 

@@ -42,7 +42,7 @@ Read-only. Exit 0 means worth driving. It checks that both server processes are 
 Mapped features (recipes in [`features/`](features/README.md)):
 
 ```bash
-python $V drive sharing     # login-roots | files | sharing | trash | invalidation | restart
+python $V drive sharing     # login-roots | files | reupload | empty-upload | sharing | trash | invalidation | restart
 python $V drive all         # under a minute; independent features run in parallel
 ```
 

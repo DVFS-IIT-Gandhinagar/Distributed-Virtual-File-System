@@ -42,7 +42,7 @@ graph TD
 
 ## 2. Upload File Workflow
 
-The complete lifecycle of a file upload, including chunking, disk checks, quota checks, hashing, and invalidation.
+The complete lifecycle of a file upload, including chunking, disk checks, quota checks, staging, and invalidation.
 
 ```mermaid
 sequenceDiagram
@@ -63,19 +63,21 @@ sequenceDiagram
 
     loop For each 4MB chunk
         Client->>Handler: Send Chunk
-        Handler->>FS: WriteFile(parentFID, name, offset, chunk)
-        FS-->>Handler: Chunk written
-        alt Quota Breach Mid-stream
+        Handler->>FS: stagedUpload.write(offset, chunk)
+        FS-->>Handler: Chunk appended to .dvfs_uploads
+        alt Quota Breach or Lost Connection Mid-stream
+            Handler->>FS: stagedUpload.discard()
+            FS-->>Handler: Staged file dropped, original untouched
             Handler->>FS: cleanupFailedUpload()
-            FS-->>Handler: Inode deleted, quota rolled back
+            FS-->>Handler: Empty file removed if CreateFile made it for this upload
         end
     end
 
     Client->>Handler: EOF
-    Handler->>FS: GetFileHash (Verify SHA256)
-    FS-->>Handler: Hash Match
-    Handler->>FS: NotifyNewFileInDir(parentFID, name, user)
-    FS->>CB: sendInvalidate(event=2 DIR_NEW_FILE)
+    Handler->>FS: stagedUpload.commit()
+    FS-->>Handler: Renamed over the target, sizes updated
+    Handler->>FS: NotifyFileUpdated(parentFID, name, user)
+    FS->>CB: sendInvalidate(event=1 FILE_UPDATED)
     CB-->>Client: (Other active sessions invalidated)
     Handler-->>Client: Success Response
 ```

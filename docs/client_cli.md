@@ -180,7 +180,7 @@ Reads and displays the text content of a file.
 #### `upload <local_path>`
 Uploads a file or an entire directory tree from the host machine into the current DVFS directory.
 - **Syntax**: `upload <path_to_local_file_or_directory>`
-- **Behavior**: Splits files into 4 MB chunks and streams them via gRPC `UploadFile`. Automatically updates live streaming throughput telemetry.
+- **Behavior**: Splits files into 4 MB chunks and streams them via gRPC `UploadFile`. Automatically updates live streaming throughput telemetry. Uploading over an existing file replaces it once the whole new version has arrived; if the upload fails, the old version stays.
 - **Example**:
   ```text
   dvfs> upload C:\Users\user\Documents\dataset.csv

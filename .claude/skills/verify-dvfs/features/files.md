@@ -7,6 +7,8 @@ A user creates folders, uploads files, lists and reads them, downloads them back
 - `mkdir-cd` creates a folder and moves into it.
 - `create` makes an empty file.
 - `upload` stores a local file, in 4 MB chunks when large.
+- `reupload` replaces a file, and keeps the old version if the upload is cut off.
+- `empty-upload` stores a file with no bytes.
 - `ls-read` lists entries and prints a file.
 - `download` writes a copy to `./Download/`.
 - `delete` removes a file permanently, without the trash.
@@ -26,6 +28,8 @@ Run `python $V drive files`.
 - **Read.** `read note.txt` prints the uploaded text.
 - **Download.** `download big.bin` writes `Download/big.bin` with bytes equal to the original.
 - **Delete.** `delete note.txt` prints `Successfully deleted 'note.txt'`. Reading it again prints `Error:`.
+- **Replace.** `python $V drive reupload` uploads a shorter `note.txt` over a longer one, then kills the client in the middle of replacing `thesis.bin` with 1 GB. The original is still there and no partial data is left on disk.
+- **Empty file.** `python $V drive empty-upload` uploads `zero.txt` with no bytes, as a new file and over an older version. The fileserver keeps running.
 - **Proof.** `big.bin` on the fileserver's disk equals the original, `note.txt` is gone from disk, and a second sign-in lists the same state.
 
 ## Gotchas

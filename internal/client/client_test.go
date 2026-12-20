@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -160,6 +161,38 @@ func TestClientUploadAndDownloadFile(t *testing.T) {
 	}
 	if got, want := string(data), "payload from local"; got != want {
 		t.Fatalf("downloaded content mismatch: got=%q want=%q", got, want)
+	}
+}
+
+// An empty file has no chunks, so the client must still tell the server which file it means.
+func TestClientUploadEmptyFile(t *testing.T) {
+	for _, previous := range []string{"", "old content"} {
+		t.Run("over "+strconv.Quote(previous), func(t *testing.T) {
+			fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "")
+			defer cleanupFS()
+			c := connectTestClient(t, "alice", "alice", fsAddr)
+
+			local := filepath.Join(t.TempDir(), "empty.txt")
+			for _, content := range []string{previous, ""} {
+				if err := os.WriteFile(local, []byte(content), 0644); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.Upload(local); err != nil {
+					t.Fatalf("Upload of %q failed: %v", content, err)
+				}
+			}
+
+			files, err := c.ListFiles()
+			if err != nil {
+				t.Fatalf("ListFiles failed: %v", err)
+			}
+			for _, f := range files {
+				if f.Name == "empty.txt" && f.Size == 0 {
+					return
+				}
+			}
+			t.Fatalf("expected empty.txt with 0 bytes, got %+v", files)
+		})
 	}
 }
 

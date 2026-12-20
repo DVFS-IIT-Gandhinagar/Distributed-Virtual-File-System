@@ -591,7 +591,9 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 		return nil, fmt.Errorf("server error %s", resp.Error)
 	}
 
-	stream, err := c.serverConn.UploadFile(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // if reading the local file fails, the server must not keep waiting for the rest
+	stream, err := c.serverConn.UploadFile(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -601,7 +603,8 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 
 	for {
 		n, err := file.Read(buf)
-		if n > 0 {
+		// An empty file still needs one message, which tells the server what file this is.
+		if n > 0 || (err == io.EOF && offset == 0) {
 			req := &pb.UploadFileRequest{
 				Chunk:     buf[:n],
 				Offset:    offset,
@@ -610,7 +613,9 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 				ParentFid: parentFID.ToProto(),
 			}
 
-			if err := stream.Send(req); err != nil {
+			if err := stream.Send(req); err == io.EOF {
+				break // the server ended the upload; CloseAndRecv says why
+			} else if err != nil {
 				return nil, err
 			}
 			offset += uint64(n)

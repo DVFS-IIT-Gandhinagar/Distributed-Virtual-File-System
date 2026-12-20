@@ -93,6 +93,10 @@ type Inode struct {
 	Children []*FID // for directories
 	Size     uint64 // for files
 	Parent   *Inode
+
+	// Placeholder marks a file that CreateFile just made: nothing is stored in it and nobody has asked
+	// for it since. Only such a file may be removed when its upload fails. Not persisted.
+	Placeholder bool
 }
 
 // Access Control List

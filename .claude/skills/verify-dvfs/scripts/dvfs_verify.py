@@ -623,6 +623,58 @@ def j_files(p):
         p.check("state survives a new session", "big.bin" in ls and "note.txt" not in ls, ls)
 
 
+def j_reupload(p):
+    def fetch(url=f"http://127.0.0.1:{p.run['metrics_port']}/metrics"):
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return json.load(r)
+
+    with p.client("alice") as a:
+        a.open(a.login())
+        note = a.cwd / "note.txt"
+        for text in ("long first version", "short"):
+            note.write_text(text)
+            a.run("upload note.txt", r"uploaded successfully")
+        p.check("a shorter version replaces the longer one", p.on_disk(a, "note.txt").read_bytes() == b"short",
+                p.on_disk(a, "note.txt").read_bytes())
+        (a.cwd / "thesis.bin").write_bytes(b"the only copy")
+        a.run("upload thesis.bin", r"uploaded successfully")
+        with open(a.cwd / "thesis.bin", "wb") as f:
+            f.truncate(2**30)  # sparse here, long enough on the wire to be cut off
+        before = fetch()["bytes_written_total"]
+        a.pty.write("upload thesis.bin\r")
+        wait_for("the server to store part of the new version",
+                 lambda: fetch()["bytes_written_total"] > before, every=0.02)
+        failed = fetch()["failed_writes_total"]
+        a.pty.kill()
+    wait_for("the server to notice the lost client", lambda: fetch()["failed_writes_total"] > failed, 30)
+    kept = p.on_disk(a, "thesis.bin")
+    p.check("an interrupted re-upload keeps the original", kept.exists() and kept.read_bytes() == b"the only copy",
+            f"exists={kept.exists()}")
+    with p.client("alice") as a:
+        a.open(a.login())
+        ls = a.run("ls")
+        p.check("the original is still listed, and nothing else", re.search(r"thesis\.bin\s+file\s+13\b", ls)
+                and len(re.findall(r"\sfile\s", ls)) == 2, ls)
+        p.check("no partial data is left on disk",
+                sum(f.stat().st_size for f in p.on_disk(a, "").rglob("*") if f.name != ".acl") == len("short") + 13,
+                [str(f) for f in p.on_disk(a, "").rglob("*")])
+
+
+def j_empty_upload(p):
+    with p.client("alice") as a:
+        a.open(a.login())
+        pid = p.run["procs"]["fileserver"]["pid"]
+        (a.cwd / "zero.txt").write_text("")
+        p.check("an empty file uploads", "uploaded successfully" in (out := a.run("upload zero.txt")), out)
+        p.check("the fileserver is still running", alive(p.run["procs"]["fileserver"]), f"pid {pid}")
+        p.check("it is stored with no bytes", p.on_disk(a, "zero.txt").stat().st_size == 0)
+        (a.cwd / "zero.txt").write_text("now with text")
+        a.run("upload zero.txt", r"uploaded successfully")
+        (a.cwd / "zero.txt").write_text("")
+        a.run("upload zero.txt", r"uploaded successfully")
+        p.check("an empty version replaces a longer one", p.on_disk(a, "zero.txt").stat().st_size == 0)
+
+
 def j_sharing(p):
     with p.client("bob") as b, p.client("alice") as a:
         b_roots = b.login()  # a grantee must have logged in once
@@ -751,10 +803,11 @@ def j_restart(p):
 
 
 JOURNEYS = {
-    "login-roots": j_login_roots, "files": j_files, "sharing": j_sharing, "trash": j_trash,
+    "login-roots": j_login_roots, "files": j_files, "reupload": j_reupload,
+    "empty-upload": j_empty_upload, "sharing": j_sharing, "trash": j_trash,
     "invalidation": j_invalidation, "restart": j_restart,
 }
-EXCLUSIVE = {"restart"}  # interrupts every other client
+EXCLUSIVE = {"restart", "reupload"}  # one interrupts every other client, one reads server-wide counters
 
 
 def run_journey(run, name):
