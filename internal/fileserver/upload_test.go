@@ -337,3 +337,35 @@ func TestOverQuota_ChangesWaitUntilSpaceIsFreed(t *testing.T) {
 	assert.Equal(t, folder.String(), domain.FIDFromProto(resp.Fid).String())
 	requireStored(t, fs, dir, "keep.bin", []byte("new"))
 }
+
+// The server keeps a folder's permissions in a file inside that folder.
+func TestCreateFile_CannotTouchAFoldersPermissions(t *testing.T) {
+	// Windows ignores case and trailing dots and spaces, so there .ACL and ".acl." are .acl too.
+	for _, name := range []string{aclFileName, aclFileName + ".tmp", ".ACL", ".Acl.TMP", ".acl.", ".acl "} {
+		t.Run(name, func(t *testing.T) {
+			fs, h, root := newUploadTest(t)
+			docs, err := fs.CreateFile(root, "docs", alice, domain.InodeTypeDirectory)
+			require.NoError(t, err)
+			require.NoError(t, fs.Share(alice, bob, docs))
+
+			asBob := contextWithUser(bob)
+			created, err := h.CreateFile(asBob, &pb.CreateFileRequest{
+				Name: name, RootUser: alice, Fid: docs.ToProto(), Type: pb.InodeType_FILE,
+			})
+			require.NoError(t, err)
+			assert.False(t, created.Success, "the name must be refused")
+			require.NoError(t, h.UploadFile(&mockUploadServer{ctx: asBob, requests: []*pb.UploadFileRequest{{
+				ParentFid: docs.ToProto(), Name: name, Chunk: []byte(`{"owner":"` + bob + `","shared":[]}`),
+			}}}))
+
+			restarted, err := NewFileServer("fs-test", fs.rootDir, "")
+			require.NoError(t, err)
+			_, _, err = restarted.Authorize(contextWithUser(alice), docs, PermDelete)
+			assert.NoError(t, err, "alice still owns her folder")
+			_, _, err = restarted.Authorize(asBob, docs, PermDelete)
+			assert.Error(t, err, "bob must not own it")
+			_, _, err = restarted.Authorize(asBob, docs, PermRead)
+			assert.NoError(t, err, "bob still has the folder that was shared with him")
+		})
+	}
+}

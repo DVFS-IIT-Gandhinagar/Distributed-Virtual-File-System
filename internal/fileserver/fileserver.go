@@ -1430,7 +1430,10 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.Contains(name, "\\") || filepath.Clean(name) != name || filepath.IsAbs(name) || filepath.Base(name) != name {
 		return nil, fmt.Errorf("invalid filename: path separators and traversal components not allowed: %s", name)
 	}
-	if name == trashDirName || name == inodeIndexFilename || name == quotaConfigFile || strings.HasPrefix(name, ".dvfs_") {
+	// Windows ignores case and trailing dots and spaces, so there .ACL and ".acl." name .acl too.
+	reserved := strings.ToLower(strings.TrimRight(name, ". "))
+	if reserved == trashDirName || reserved == inodeIndexFilename || reserved == quotaConfigFile || strings.HasPrefix(reserved, ".dvfs_") ||
+		reserved == aclFileName || reserved == aclFileName+".tmp" { // SaveACL writes both
 		return nil, fmt.Errorf("reserved system filename cannot be created by user: %s", name)
 	}
 	// check if already exists in parent
