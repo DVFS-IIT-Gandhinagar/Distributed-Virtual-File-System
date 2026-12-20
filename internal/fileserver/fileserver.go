@@ -1079,13 +1079,13 @@ func (fs *FileServer) collectSubtreeInodes(rootInode *domain.Inode) []*domain.In
 // Share another user the root dir only if current user is owner
 // This method now recursively updates ACLs for all inodes in the subtree
 func (fs *FileServer) Share(username string, share_with string, dirFID *domain.FID) error {
+	fs.mu.Lock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {
+		fs.mu.Unlock()
 		return err
 	}
-
-	fs.mu.Lock()
 
 	// Only directories can be shared
 	if dirInode.Type != domain.InodeTypeDirectory {
@@ -1206,13 +1206,13 @@ func (fs *FileServer) Share(username string, share_with string, dirFID *domain.F
 // Unshare removes a user from the shared list of the root dir
 // This method now recursively updates ACLs for all inodes in the subtree
 func (fs *FileServer) Unshare(username string, unshare_with string, dirFID *domain.FID) error {
+	fs.mu.Lock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {
+		fs.mu.Unlock()
 		return err
 	}
-
-	fs.mu.Lock()
 
 	// Sharing is allowed only if current user is the owner
 	if dirInode.ACL.Owner != username {
@@ -1325,6 +1325,8 @@ func (fs *FileServer) Unshare(username string, unshare_with string, dirFID *doma
 
 // Return path as pwd
 func (fs *FileServer) Path(dirFID *domain.FID) (string, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {

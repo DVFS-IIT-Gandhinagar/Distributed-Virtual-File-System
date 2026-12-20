@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
 )
@@ -216,4 +217,42 @@ func TestMaxFilenameLengthBoundary(t *testing.T) {
 	_, errTooLong := fs.CreateFile(rootFID, tooLong, "alice", domain.InodeTypeFile)
 	// Server must return an error cleanly without panic
 	_ = errTooLong
+}
+
+// Reading the inode map while an upload changes it makes Go stop the whole server, so every
+// function that clients can call must take the lock before its first lookup.
+func TestLookupsWaitForTheLock(t *testing.T) {
+	unknown := &domain.FID{FileServerID: "fs-test", InodeID: 999, GenerationNumber: 1}
+	for name, call := range map[string]func(*FileServer) error{
+		"Path":    func(fs *FileServer) error { _, err := fs.Path(unknown); return err },
+		"Share":   func(fs *FileServer) error { return fs.Share("alice", "bob", unknown) },
+		"Unshare": func(fs *FileServer) error { return fs.Unshare("alice", "bob", unknown) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := newTestFileServer(t)
+			done := make(chan error, 1)
+
+			fs.mu.Lock()
+			go func() { done <- call(fs) }()
+			select {
+			case err := <-done:
+				t.Error("looked up a folder while the map was being changed")
+				done <- err
+			case <-time.After(100 * time.Millisecond):
+			}
+			fs.mu.Unlock()
+
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Error("expected an error for an unknown folder")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting after the lock was released")
+			}
+			if !fs.mu.TryLock() {
+				t.Error("the lock was not released after an unknown folder")
+			}
+		})
+	}
 }
