@@ -79,10 +79,8 @@ func (u *stagedUpload) targetLocked(size uint64) (*domain.Inode, error) {
 	if !ok || inode.Parent.FID.String() != u.parentFID.String() || u.fs.isUnderRootTrashLocked(inode, rootOf(inode).FID) {
 		return nil, errors.New("file was deleted or moved during the upload")
 	}
-	if size > inode.Size {
-		if err := u.fs.checkQuotaLocked(inode, size-inode.Size); err != nil {
-			return nil, err
-		}
+	if err := u.fs.checkQuotaLocked(inode, size-min(size, inode.Size)); err != nil {
+		return nil, err
 	}
 	return inode, nil
 }

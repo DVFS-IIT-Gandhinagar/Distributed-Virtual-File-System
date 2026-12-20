@@ -810,6 +810,50 @@ def j_invalidation(p):
         p.check("the uploader is not told about their own uploads", "[NOTIFY]" not in a.pty.text(), a.pty.text())
 
 
+def j_quota(p):
+    mb = 2**20
+
+    def set_quota(user, size):  # the admin console is not driven; this is the file it makes the fileserver write
+        stop_proc(p.run, "fileserver")
+        (p.data / "quota_config.json").write_text(json.dumps({user: size}))
+        start_proc(p.run, "fileserver")
+        wait_for("the fileserver to listen", lambda: port_open(p.run["fs_port"]))
+
+    with p.client("alice") as a:
+        a.login()
+    set_quota(a.user, 10 * mb)
+
+    def put(client, name, size, fill):
+        (client.cwd / name).parent.mkdir(exist_ok=True)
+        (client.cwd / name).write_bytes(fill * size)
+        out = client.run(f"upload {name.split('/')[0]} --replace", timeout=40)
+        return out.replace("\n", "")  # long errors wrap at the edge of the terminal
+
+    with p.client("alice") as a:
+        a.open(a.login())
+        stored = lambda name: p.on_disk(a, name).read_bytes()
+        put(a, "big.bin", 6 * mb, b"1")
+        out = put(a, "big.bin", 8 * mb, b"2")
+        p.check("replacing is charged for the growth only", stored("big.bin") == b"2" * 8 * mb, out)
+        out = put(a, "big.bin", 11 * mb, b"3")
+        p.check("a version over the quota is refused and the old one kept",
+                "quota exceeded" in out and stored("big.bin") == b"2" * 8 * mb, out)
+        put(a, "docs/a.txt", mb, b"1")
+    set_quota(a.user, 5 * mb)
+    with p.client("alice") as a:
+        a.open(a.login())
+        for what, name in (("file", "big.bin"), ("folder", "docs/a.txt")):
+            out = put(a, name, 10, b"4")
+            p.check(f"over quota, a smaller {what} is refused with a way out", "clear_trash" in out, out)
+        p.check("over quota, downloads still work", "downloaded successfully" in (out := a.run("download big.bin")), out)
+        a.run("trash big.bin", r"Moved 'big.bin' to trash")
+        out = put(a, "docs/a.txt", 10, b"4")
+        p.check("the trash still counts", "clear_trash" in out, out)
+        a.run("clear_trash", r"Permanently deleted 1 ")
+        out = put(a, "docs/a.txt", 10, b"4")
+        p.check("after emptying the trash, uploads work again", stored("docs/a.txt") == b"4" * 10, out)
+
+
 def j_restart(p):
     with p.client("bob") as b, p.client("alice") as a:
         b.login()
@@ -848,9 +892,9 @@ def j_restart(p):
 JOURNEYS = {
     "login-roots": j_login_roots, "files": j_files, "reupload": j_reupload,
     "empty-upload": j_empty_upload, "name-taken": j_name_taken, "sharing": j_sharing, "trash": j_trash,
-    "invalidation": j_invalidation, "restart": j_restart,
+    "invalidation": j_invalidation, "quota": j_quota, "restart": j_restart,
 }
-EXCLUSIVE = {"restart", "reupload"}  # one interrupts every other client, one reads server-wide counters
+EXCLUSIVE = {"restart", "quota", "reupload"}  # two restart servers, one reads server-wide counters
 
 
 def run_journey(run, name):

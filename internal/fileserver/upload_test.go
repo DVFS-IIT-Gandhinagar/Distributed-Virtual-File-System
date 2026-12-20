@@ -248,8 +248,9 @@ func TestCreateFile_ReplacingIsChargedForGrowthOnly(t *testing.T) {
 		{"grows to exactly the quota", 100, "old.bin", 100, true},
 		{"grows past the quota", 100, "old.bin", 101, false},
 		{"new file beside it", 100, "new.bin", 41, false},
-		// An admin can set a quota below what is already stored.
-		{"over quota, smaller", 50, "old.bin", 55, true},
+		// An admin can set a quota below what is already stored. Then nothing changes until space is freed.
+		{"over quota, smaller", 50, "old.bin", 55, false},
+		{"over quota, small enough to fit", 50, "old.bin", 10, false},
 		{"over quota, larger", 50, "old.bin", 61, false},
 		{"over quota, new file", 50, "new.bin", 0, false},
 	}
@@ -290,4 +291,49 @@ func TestCreateFile_ChecksAccessBeforeQuota(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, resp.Success)
 	assert.Contains(t, resp.Error, "permission denied")
+}
+
+func TestOverQuota_ChangesWaitUntilSpaceIsFreed(t *testing.T) {
+	fs, h, dir := newUploadTest(t)
+	for _, name := range []string{"keep.bin", "spare.bin"} {
+		_, err := upload(t, h, dir, name, nil, bytes.Repeat([]byte("o"), 40))
+		require.NoError(t, err)
+	}
+	folder, err := fs.CreateFile(dir, "folder", alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+
+	replace := func() *pb.UploadFileResponse {
+		stream := &mockUploadServer{requests: []*pb.UploadFileRequest{
+			{ParentFid: dir.ToProto(), Name: "keep.bin", User: alice, Chunk: []byte("new")},
+		}}
+		require.NoError(t, h.UploadFile(stream))
+		return stream.response
+	}
+	mergeFolder := func() *pb.CreateFileResponse {
+		resp, err := h.CreateFile(context.Background(), &pb.CreateFileRequest{
+			Name: "folder", RootUser: alice, Fid: dir.ToProto(), Type: pb.InodeType_DIRECTORY,
+		})
+		require.NoError(t, err)
+		return resp
+	}
+
+	require.NoError(t, fs.SetUserQuota(alice, 50)) // 80 bytes are stored
+	// Not only CreateFile: the quota can be lowered while an upload is running.
+	assert.Contains(t, replace().Error, "clear_trash")
+	assert.Contains(t, mergeFolder().Error, "clear_trash")
+	assert.ErrorContains(t, fs.WriteFile(dir, "keep.bin", 0, []byte("new")), "clear_trash")
+	_, err = fs.ReadFile(dir, "keep.bin", 0, 0)
+	require.NoError(t, err, "reading must keep working")
+
+	spare := child(t, fs, dir, "spare.bin")
+	_, err = fs.TrashFile(spare.FID, alice, false)
+	require.NoError(t, err)
+	assert.False(t, replace().Success, "the trash still counts")
+	require.NoError(t, fs.DeleteFile(spare.FID, alice, false))
+
+	assert.True(t, replace().Success)
+	resp := mergeFolder()
+	assert.True(t, resp.Success, resp.Error)
+	assert.Equal(t, folder.String(), domain.FIDFromProto(resp.Fid).String())
+	requireStored(t, fs, dir, "keep.bin", []byte("new"))
 }

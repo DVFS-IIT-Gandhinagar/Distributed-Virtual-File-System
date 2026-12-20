@@ -910,14 +910,8 @@ func (fs *FileServer) checkStorageQuotaWithAdditional(username string, additiona
 	if !exists {
 		return fmt.Errorf("internal error: root inode not found for user %s", username)
 	}
-	quota := fs.getUserQuotaLocked(username)
-	if additionalBytes > quota || rootInode.Size > quota-additionalBytes {
-		freeSpace := uint64(0)
-		if quota > rootInode.Size {
-			freeSpace = quota - rootInode.Size
-		}
-		return fmt.Errorf("storage quota exceeded: user '%s' has %d bytes remaining, but requested %d bytes (quota: %d bytes)",
-			username, freeSpace, additionalBytes, quota)
+	if err := fs.checkQuotaLocked(rootInode, additionalBytes); err != nil {
+		return err
 	}
 
 	if additionalBytes > 0 {
@@ -936,9 +930,7 @@ func (fs *FileServer) checkRoomForUpload(username string, parentFID *domain.FID,
 		fs.mu.RUnlock()
 		return fs.checkStorageQuotaWithAdditional(username, size)
 	}
-	if size > inode.Size {
-		err = fs.checkQuotaLocked(inode, size-inode.Size)
-	}
+	err = fs.checkQuotaLocked(inode, size-min(size, inode.Size))
 	fs.mu.RUnlock()
 	if err != nil {
 		return err
@@ -964,16 +956,17 @@ func (fs *FileServer) checkDiskSpace(n uint64) error {
 }
 
 // checkQuotaLocked checks that inode may grow by growth bytes within the quota of the user whose folder it is in.
+// A user who is already over quota may not change files at all, not even shrink them, until space is freed.
 func (fs *FileServer) checkQuotaLocked(inode *domain.Inode, growth uint64) error {
 	root := rootOf(inode)
 	quota := fs.getUserQuotaLocked(root.Name)
-	if growth > quota || root.Size > quota-growth {
-		freeSpace := uint64(0)
-		if quota > root.Size {
-			freeSpace = quota - root.Size
-		}
-		return fmt.Errorf("storage quota exceeded: %d more bytes exceed available free space (%d bytes remaining of %d quota)",
-			growth, freeSpace, quota)
+	if root.Size > quota {
+		return fmt.Errorf("storage quota exceeded: '%s' uses %d of %d bytes. Free up space first: delete files and run clear_trash",
+			root.Name, root.Size, quota)
+	}
+	if growth > quota-root.Size {
+		return fmt.Errorf("storage quota exceeded: %d more bytes are needed, but '%s' has %d of %d bytes left",
+			growth, root.Name, quota-root.Size, quota)
 	}
 	return nil
 }
@@ -1615,14 +1608,12 @@ func (fs *FileServer) WriteFile(parentFID *domain.FID, name string, offset uint6
 		return fmt.Errorf("write offset and data length overflow maximum addressable file size")
 	}
 	end := offset + uint64(len(data))
-	if end > inode.Size {
-		growth := end - inode.Size
-		if err := fs.checkQuotaLocked(inode, growth); err != nil {
-			return err
-		}
-		if err := fs.checkDiskSpace(growth); err != nil {
-			return err
-		}
+	growth := end - min(end, inode.Size)
+	if err := fs.checkQuotaLocked(inode, growth); err != nil {
+		return err
+	}
+	if err := fs.checkDiskSpace(growth); err != nil {
+		return err
 	}
 
 	_, err = f.WriteAt(data, int64(offset))

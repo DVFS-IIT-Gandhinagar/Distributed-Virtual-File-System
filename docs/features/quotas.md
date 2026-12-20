@@ -88,7 +88,7 @@ When a write mid-stream breaches quota:
 2. A file that was being replaced stays as it was. A new file is removed again.
 3. The server ends the streaming RPC with a quota exceeded error.
 
-Replacing a file is charged for the growth only, both before the upload (`checkRoomForUpload`) and during it. A user who is over quota can therefore still replace a file with one that is no larger. The disk holds both versions until the upload ends, so the 20 GiB reserve is checked against the full size of the new version.
+Replacing a file is charged for the growth only, both before the upload (`checkRoomForUpload`) and during it. A user who is already over quota, for example after an admin lowered it, can still read, download and delete, but cannot upload or change anything until space is freed. The trash counts towards the quota, so it has to be emptied too. The disk holds both versions until the upload ends, so the 20 GiB reserve is checked against the full size of the new version.
 
 ### 2.5 Quota Threshold Alerts
 The Admin Console monitors per-user storage percentages against quotas:
