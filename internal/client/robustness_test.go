@@ -341,7 +341,7 @@ func TestRobustness_CacheHandlerUploadDirectory(t *testing.T) {
 	}
 
 	// Upload directory through CacheHandler
-	if err := h.Upload(localDir); err != nil {
+	if err := h.Upload(localDir, "local_folder"); err != nil {
 		t.Fatalf("CacheHandler.Upload directory failed: %v", err)
 	}
 

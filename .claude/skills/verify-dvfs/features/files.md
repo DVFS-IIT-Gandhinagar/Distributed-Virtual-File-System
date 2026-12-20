@@ -9,6 +9,7 @@ A user creates folders, uploads files, lists and reads them, downloads them back
 - `upload` stores a local file, in 4 MB chunks when large.
 - `reupload` replaces a file, and keeps the old version if the upload is cut off.
 - `empty-upload` stores a file with no bytes.
+- `name-taken` asks whether to replace, keep both or cancel when the name is already used.
 - `ls-read` lists entries and prints a file.
 - `download` writes a copy to `./Download/`.
 - `delete` removes a file permanently, without the trash.
@@ -30,10 +31,12 @@ Run `python $V drive files`.
 - **Delete.** `delete note.txt` prints `Successfully deleted 'note.txt'`. Reading it again prints `Error:`.
 - **Replace.** `python $V drive reupload` uploads a shorter `note.txt` over a longer one, then kills the client in the middle of replacing `thesis.bin` with 1 GB. The original is still there and no partial data is left on disk.
 - **Empty file.** `python $V drive empty-upload` uploads `zero.txt` with no bytes, as a new file and over an older version. The fileserver keeps running.
+- **Name taken.** `python $V drive name-taken` answers `Choose r, k or c:` in each way, also with Ctrl+C and while a notice arrives. Keep both stores `plan(1).txt`.
 - **Proof.** `big.bin` on the fileserver's disk equals the original, `note.txt` is gone from disk, and a second sign-in lists the same state.
 
 ## Gotchas
 
 - `ls` shows the client's cached view. Only a new session or `refresh` proves what the server holds.
+- `upload` over an existing name stops at a question. Pass `--replace` or `--keep-both` to `repl` and `client.run`, which wait for the `dvfs>` prompt.
 - `upload` takes one path without spaces. Relative paths start from the client's working directory.
 - Uploads fail with `fileserver storage limit reached` when the disk has under 20 GiB free. `doctor` checks this.

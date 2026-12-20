@@ -214,17 +214,16 @@ func (c *CacheHandler) Download(s string) error {
 	return c.client.Download(s)
 }
 
-func (c *CacheHandler) Upload(s string) error {
+// Upload uploads a local file or folder into the current directory as fileName.
+func (c *CacheHandler) Upload(s, fileName string) error {
 	// create a new file node in the cache for the uploaded file
-	// extract file name from path
-	fileName := filepath.Base(s)
 	// exctract file size from local file info
 	fi, err := os.Stat(s)
 	if err != nil {
 		return fmt.Errorf("error getting local file info: %v", err)
 	}
 
-	fid, err := c.client.Upload(s)
+	fid, err := c.client.UploadAs(s, fileName)
 	if err != nil {
 		return err
 	}

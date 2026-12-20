@@ -504,36 +504,40 @@ func (c *Client) CreateFile(name string) (*FileInfo, error) {
 	}, nil
 }
 
-// Upload uploads a file or a directory recursively, returning the FID
+// Upload uploads a file or a directory recursively under its own name, returning the FID
 func (c *Client) Upload(localPath string) (*domain.FID, error) {
+	return c.UploadAs(localPath, filepath.Base(localPath))
+}
+
+// UploadAs uploads a file or a directory recursively under the given name. A file that already has
+// the name is replaced, and an existing directory is merged with the uploaded one.
+func (c *Client) UploadAs(localPath, name string) (*domain.FID, error) {
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return nil, err
 	}
 
 	if !info.IsDir() { // file, will be handled by uploadFileInternal
-		return c.uploadFileInternal(localPath, c.currentFID)
+		return c.uploadFileInternal(localPath, name, c.currentFID)
 	}
 
 	// It's a directory
-	return c.uploadRecursive(localPath, c.currentFID)
+	return c.uploadRecursive(localPath, name, c.currentFID)
 }
 
-func (c *Client) uploadRecursive(localPath string, parentFID *domain.FID) (*domain.FID, error) {
-	baseName := filepath.Base(localPath)
-
+func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) (*domain.FID, error) {
 	// 1. Create directory on server
 	resp, err := c.serverConn.CreateFile(context.Background(), &pb.CreateFileRequest{
-		Name:     baseName,
+		Name:     name,
 		RootUser: c.root_user,
 		Fid:      parentFID.ToProto(),
 		Type:     pb.InodeType_DIRECTORY,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create directory %s: %w", baseName, err)
+		return nil, fmt.Errorf("failed to create directory %s: %w", name, err)
 	}
 	if !resp.Success {
-		return nil, fmt.Errorf("server error creating directory %s: %s", baseName, resp.Error)
+		return nil, fmt.Errorf("server error creating directory %s: %s", name, resp.Error)
 	}
 
 	dirFID := domain.FIDFromProto(resp.Fid)
@@ -547,11 +551,11 @@ func (c *Client) uploadRecursive(localPath string, parentFID *domain.FID) (*doma
 	for _, entry := range entries {
 		fullPath := filepath.Join(localPath, entry.Name())
 		if entry.IsDir() {
-			if _, err := c.uploadRecursive(fullPath, dirFID); err != nil {
+			if _, err := c.uploadRecursive(fullPath, entry.Name(), dirFID); err != nil {
 				return nil, err
 			}
 		} else {
-			if _, err := c.uploadFileInternal(fullPath, dirFID); err != nil {
+			if _, err := c.uploadFileInternal(fullPath, entry.Name(), dirFID); err != nil {
 				return nil, err
 			}
 		}
@@ -560,8 +564,8 @@ func (c *Client) uploadRecursive(localPath string, parentFID *domain.FID) (*doma
 	return dirFID, nil
 }
 
-// uploadFileInternal uploads a single file to a specific parent directory and returns the new file's FID. The file will be saved with the same name as the local file.
-func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain.FID, error) {
+// uploadFileInternal uploads a single file to a specific parent directory under the given name and returns the new file's FID.
+func (c *Client) uploadFileInternal(path, name string, parentFID *domain.FID) (*domain.FID, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -572,8 +576,6 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 	if err != nil {
 		return nil, err
 	}
-
-	name := filepath.Base(path)
 
 	resp, err := c.serverConn.CreateFile(context.Background(), &pb.CreateFileRequest{
 		Name:     name,

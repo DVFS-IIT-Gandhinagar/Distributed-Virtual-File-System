@@ -242,7 +242,7 @@ func TestCacheHandlerUploadTrashRestoreDeleteFlow(t *testing.T) {
 		t.Fatalf("failed to create local upload file: %v", err)
 	}
 
-	if err := h.Upload(localPath); err != nil {
+	if err := h.Upload(localPath, filepath.Base(localPath)); err != nil {
 		t.Fatalf("Upload failed: %v", err)
 	}
 

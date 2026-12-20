@@ -179,7 +179,7 @@ Reads and displays the text content of a file.
 
 #### `upload <local_path>`
 Uploads a file or an entire directory tree from the host machine into the current DVFS directory.
-- **Syntax**: `upload <path_to_local_file_or_directory>`
+- **Syntax**: `upload <path_to_local_file_or_directory> [--replace | --keep-both]`
 - **Behavior**: Splits files into 4 MB chunks and streams them via gRPC `UploadFile`. Automatically updates live streaming throughput telemetry. Uploading over an existing file replaces it once the whole new version has arrived; if the upload fails, the old version stays.
 - **Example**:
   ```text
@@ -187,6 +187,20 @@ Uploads a file or an entire directory tree from the host machine into the curren
   Uploading 'C:\Users\user\Documents\dataset.csv'...
   'C:\Users\user\Documents\dataset.csv' uploaded successfully
   ```
+- **If the name is already taken**, the client asks first. Ctrl+C also cancels.
+  ```text
+  dvfs> upload report.pdf
+  A file called 'report.pdf' (48213 bytes) already exists here.
+    r  Replace: the old version cannot be restored
+    k  Keep both: upload as 'report(1).pdf'
+    c  Cancel
+  Choose r, k or c: k
+  Uploading 'report.pdf'...
+  'report.pdf' uploaded successfully as 'report(1).pdf'
+  ```
+  - For a folder, `r` merges: files with the same name are replaced, all others stay. The question is asked once for the whole folder.
+  - A file cannot replace a folder, or a folder a file, so only `k` and `c` are offered.
+  - `--replace` and `--keep-both` answer in advance.
 
 #### `download <name>`
 Downloads a remote file or folder into the local `./Download/` directory.
