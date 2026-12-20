@@ -214,50 +214,21 @@ func (c *CacheHandler) Download(s string) error {
 	return c.client.Download(s)
 }
 
-// Upload uploads a local file or folder into the current directory as fileName.
+// Upload uploads a local file or folder into the current directory as fileName, then re-lists the
+// directory: only the server knows how much of a folder arrived, and a folder's size on the local
+// disk is not the size of what it holds.
 func (c *CacheHandler) Upload(s, fileName string) error {
-	// create a new file node in the cache for the uploaded file
-	// exctract file size from local file info
-	fi, err := os.Stat(s)
-	if err != nil {
-		return fmt.Errorf("error getting local file info: %v", err)
+	_, err := c.client.UploadAs(s, fileName)
+	// Whatever was cached under this name, the upload may have replaced or added to it.
+	if old, ok := c.curr.children[fileName]; ok {
+		dropContent(old)
+		recursiveDelete(old)
+		delete(c.curr.children, fileName)
 	}
-
-	fid, err := c.client.UploadAs(s, fileName)
-	if err != nil {
-		return err
+	if listErr := c.populateCurrentDirCache(); listErr != nil {
+		c.client.queueInvalidations(c.curr.fid) // the next command lists the directory again
 	}
-
-	fileSize := uint64(fi.Size())
-
-	if fi.IsDir() {
-		c.curr.children[fileName] = &CNode{
-			Name:   fileName,
-			Type:   domain.InodeTypeDirectory,
-			fid:    nil, // FID will be updated after successful upload when we get the file info from server
-			Size:   fileSize,
-			parent: c.curr,
-		}
-	} else {
-		c.curr.children[fileName] = &CNode{
-			Name:   fileName,
-			Type:   domain.InodeTypeFile,
-			fid:    nil, // FID will be updated after successful upload when we get the file info from server
-			Size:   fileSize,
-			parent: c.curr,
-		}
-	}
-
-	// after successful upload, set the FID and size of the file node in cache to reflect the new file on server
-	c.curr.children[fileName].fid = fid
-	// update parents sizes up the cache tree to reflect the new file size
-	sizeDiff := int64(fileSize)
-	node := c.curr
-	for node != nil {
-		node.Size += uint64(sizeDiff)
-		node = node.parent
-	}
-	return nil
+	return err
 }
 
 func (c *CacheHandler) ChangeDirectory(s string) error {
