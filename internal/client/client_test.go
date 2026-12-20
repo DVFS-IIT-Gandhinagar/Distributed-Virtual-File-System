@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -236,6 +238,47 @@ func TestClientUploadBrokenInFirstChunkLeavesNoFile(t *testing.T) {
 		if f.Name == "photo.jpg" {
 			t.Fatalf("failed upload left %s with %d bytes", f.Name, f.Size)
 		}
+	}
+}
+
+// Python's venv and node_modules hold links. They are skipped, and must not stop the upload.
+func TestClientUploadFolderWithLinks(t *testing.T) {
+	local := filepath.Join(t.TempDir(), "venv")
+	if err := os.MkdirAll(filepath.Join(local, "lib"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"python": "interpreter", filepath.Join("lib", "site.py"): "module"} {
+		if err := os.WriteFile(filepath.Join(local, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("lib", filepath.Join(local, "lib64")); err != nil {
+		t.Skipf("cannot create links here: %v", err)
+	}
+	if err := os.Symlink("python", filepath.Join(local, "python3")); err != nil {
+		t.Fatal(err)
+	}
+
+	fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "")
+	defer cleanupFS()
+	c := connectTestClient(t, "alice", "alice", fsAddr)
+	c.SetNotifyWriter(io.Discard)
+	dir, err := c.Upload(local)
+	if err != nil {
+		t.Fatalf("Upload failed: %v", err)
+	}
+
+	files, err := c.ListFilesAt(dir)
+	if err != nil {
+		t.Fatalf("ListFilesAt failed: %v", err)
+	}
+	got := map[string]uint64{}
+	for _, f := range files {
+		got[f.Name] = f.Size
+	}
+	want := map[string]uint64{"lib": uint64(len("module")), "python": uint64(len("interpreter"))}
+	if !maps.Equal(got, want) {
+		t.Fatalf("uploaded folder holds %v, want %v", got, want)
 	}
 }
 

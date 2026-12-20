@@ -550,14 +550,18 @@ func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) 
 
 	for _, entry := range entries {
 		fullPath := filepath.Join(localPath, entry.Name())
-		if entry.IsDir() {
-			if _, err := c.uploadRecursive(fullPath, entry.Name(), dirFID); err != nil {
-				return nil, err
-			}
-		} else {
-			if _, err := c.uploadFileInternal(fullPath, entry.Name(), dirFID); err != nil {
-				return nil, err
-			}
+		upload := c.uploadFileInternal
+		switch {
+		case entry.IsDir():
+			upload = c.uploadRecursive
+		case !entry.Type().IsRegular():
+			// Links are skipped, as OneDrive, Google Drive, Nextcloud, rclone and AzCopy skip them.
+			// Following one can copy a folder twice, as venv's lib64 does, loop, or reach outside it.
+			c.Notify("Skipped %s: links and special files are not uploaded\n", fullPath)
+			continue
+		}
+		if _, err := upload(fullPath, entry.Name(), dirFID); err != nil {
+			return nil, err
 		}
 	}
 
