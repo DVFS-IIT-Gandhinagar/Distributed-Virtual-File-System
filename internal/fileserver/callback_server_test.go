@@ -8,6 +8,8 @@ import (
 
 	cbpb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/callback"
 	pb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
+	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
+	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/fileserver/session"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -37,8 +39,6 @@ func startCallbackRecorder(t *testing.T, user string, notified chan<- string) st
 }
 
 func TestCreateFile_NotifiesOthersInDirButNotTheCreator(t *testing.T) {
-	const alice, bob = "alice@example.com", "bob@example.com"
-
 	tests := []struct {
 		name string
 		ctx  context.Context
@@ -90,4 +90,70 @@ func TestCreateFile_NotifiesOthersInDirButNotTheCreator(t *testing.T) {
 			assert.ElementsMatch(t, tt.want, got)
 		})
 	}
+}
+
+const alice, bob = "alice@example.com", "bob@example.com"
+
+// sharedDirWithBob returns alice's root, shared with bob, with bob viewing it.
+func sharedDirWithBob(t *testing.T) (*FileServer, *GRPCHandler, *domain.FID, chan string) {
+	t.Helper()
+	fs := newTestFileServer(t)
+	dir, err := fs.GetUserRoot(alice, alice)
+	require.NoError(t, err)
+	inode, err := fs.GetInode(dir)
+	require.NoError(t, err)
+	inode.ACL.Shared = append(inode.ACL.Shared, bob)
+	notified := make(chan string, 8)
+	fs.UpsertClientSession(bob, startCallbackRecorder(t, bob, notified), dir)
+	return fs, NewGRPCHandler(fs), dir, notified
+}
+
+func requireNotified(t *testing.T, notified <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-notified:
+		require.Equal(t, want, got)
+	case <-time.After(3 * time.Second):
+		t.Fatalf("%s was not notified", want)
+	}
+}
+
+// ls and cached reads never contact the fileserver, so a quiet session still has a user behind it.
+func TestNotify_ReachesIdleViewer(t *testing.T) {
+	fs, _, dir, notified := sharedDirWithBob(t)
+	fs.sessions[bob].lastSeenAt = time.Now().Add(-time.Hour)
+
+	fs.NotifyNewFileInDir(dir, "new.txt", alice)
+	requireNotified(t, notified, bob)
+}
+
+func TestChangeDir_MovesOnlyTheCaller(t *testing.T) {
+	fs, h, dir, notified := sharedDirWithBob(t)
+	_, err := fs.CreateFile(dir, "sub", alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+	fs.UpsertClientSession(alice, startCallbackRecorder(t, alice, notified), dir)
+
+	resp, err := h.ChangeDir(contextWithUser(alice), &pb.ChangeDirRequest{
+		Fid: dir.ToProto(), RootFid: dir.ToProto(), Path: "sub",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.Success, resp.Error)
+
+	assert.Equal(t, domain.FIDFromProto(resp.NewFid).String(), fs.sessions[alice].currentDirFID)
+	assert.Equal(t, dir.String(), fs.sessions[bob].currentDirFID, "alice's cd moved bob")
+}
+
+// A laptop that sleeps through three callbacks loses its session; cd must bring notices back.
+func TestChangeDir_RestoresPrunedSession(t *testing.T) {
+	fs, h, dir, notified := sharedDirWithBob(t)
+	addr := fs.sessions[bob].callbackAddress
+	fs.RemoveClientSession(bob)
+
+	ctx := session.WithSession(context.Background(), &session.Session{Username: bob, CallbackAddr: addr})
+	resp, err := h.ChangeDir(ctx, &pb.ChangeDirRequest{Fid: dir.ToProto(), RootFid: dir.ToProto(), Path: "."})
+	require.NoError(t, err)
+	require.True(t, resp.Success, resp.Error)
+
+	fs.NotifyNewFileInDir(dir, "new.txt", alice)
+	requireNotified(t, notified, bob)
 }

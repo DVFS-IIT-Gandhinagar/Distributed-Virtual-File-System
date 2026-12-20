@@ -119,6 +119,26 @@ func (fs *FileServer) UpdateClientCurrentDirByRootFID(rootFID, currentDirFID *do
 	}
 }
 
+// TrackClientDir records the directory one user is in. It re-adds a session that was pruned
+// after failed callbacks, so notices resume when the user comes back.
+func (fs *FileServer) TrackClientDir(username, callbackAddress string, rootFID, currentDirFID *domain.FID) {
+	if username == "" || rootFID == nil || currentDirFID == nil {
+		return
+	}
+
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+
+	session, ok := fs.sessions[username]
+	if !ok {
+		session = &clientSession{username: username, callbackAddress: callbackAddress}
+		fs.sessions[username] = session
+	}
+	session.rootFID = rootFID.String()
+	session.currentDirFID = currentDirFID.String()
+	session.lastSeenAt = time.Now()
+}
+
 func (fs *FileServer) isSessionActiveLocked(session *clientSession, now time.Time) bool {
 	if session == nil || session.lastSeenAt.IsZero() {
 		return false
@@ -126,8 +146,9 @@ func (fs *FileServer) isSessionActiveLocked(session *clientSession, now time.Tim
 	return now.Sub(session.lastSeenAt) <= activeSessionTTL
 }
 
+// Idle sessions are included: ls and cached reads never reach the fileserver, so a user who is
+// still looking at the directory can seem idle. Dead clients are pruned by recordCallbackResult.
 func (fs *FileServer) snapshotNotifyTargetsForDirLocked(currentDirFID, originUsername string) []clientSession {
-	now := time.Now()
 	targets := make([]clientSession, 0)
 
 	for _, session := range fs.sessions {
@@ -135,9 +156,6 @@ func (fs *FileServer) snapshotNotifyTargetsForDirLocked(currentDirFID, originUse
 			continue
 		}
 		if session.username == originUsername {
-			continue
-		}
-		if !fs.isSessionActiveLocked(session, now) {
 			continue
 		}
 		if session.currentDirFID != currentDirFID {

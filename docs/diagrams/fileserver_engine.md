@@ -146,7 +146,6 @@ sequenceDiagram
     FS->>SM: snapshotNotifyTargetsForDirLocked()
     note over SM: Filter: currentDirFID matches target
     note over SM: Filter: Ignore originUser
-    note over SM: Filter: lastSeenAt <= 45s TTL
     SM-->>FS: []clientSession targets
     
     loop For each target session

@@ -340,7 +340,7 @@ sequenceDiagram
     participant CHA as Target Client CacheHandler
 
     FS->>FS: fs.mu.RLock()
-    FS->>SS: Filter sessions (activeSessionTTL=45s, matching currentDirFID, exclude origin)
+    FS->>SS: Filter sessions (matching currentDirFID, exclude origin)
     SS-->>FS: []clientSession targets
     FS->>FS: fs.mu.RUnlock()
 
@@ -382,7 +382,7 @@ The following table documents the core architectural trade-offs and rationale:
 | **Cluster Plane mTLS** | X.509 client cert verification on daemon RPCs | MetaServer validates client certificate SANs (`dvfs1`..`dvfs9`, `localhost`) for `RegisterFileServer` and `Heartbeat`. Fails closed if certificates are missing and `DVFS_AUTH_MOCK=false`. |
 | **Trash & Recycle Bin Model** | Soft delete via `os.Rename` into `.trash/` | Protects users against accidental deletions. `fs.trashMeta` in-memory table records original parent (falls back to user root if parent was deleted). |
 | **Shared Directory Trash/Delete** | Owner can trash or delete shared directories | ACL state is cleaned under lock; MetaServer `RootUnshare` called after lock release so recipient menus update cleanly. |
-| **Notification Targeting** | Filtered by `currentDirFID` and 45s activity TTL | Only clients actively browsing the affected directory receive callbacks, preventing broadcast noise across the cluster. |
+| **Notification Targeting** | Filtered by `currentDirFID` | Only clients actively browsing the affected directory receive callbacks, preventing broadcast noise across the cluster. |
 | **Cache Invalidation Semantics** | Invalidate file content; require explicit directory refresh | Deletes local UUID cache files immediately. Directory listings are refreshed via `refresh` or re-entering the folder to avoid unexpected terminal prompt changes. |
 | **Client Session Pruning** | Pruned after 3 consecutive callback failures | Automatically recovers resources and prevents lingering goroutines for ungracefully disconnected clients. |
 | **Persistence Atomicity** | Write-to-temp (`.tmp`) followed by atomic `os.Rename` | Prevents corrupted, half-written JSON files if power is lost during disk writes. |

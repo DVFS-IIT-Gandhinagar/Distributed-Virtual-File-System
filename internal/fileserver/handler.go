@@ -406,8 +406,13 @@ func (h *GRPCHandler) ChangeDir(ctx context.Context, req *pb.ChangeDirRequest) (
 		}, nil
 	}
 
-	h.fileServer.TouchClientActivityByRootFID(root_fid)
-	h.fileServer.UpdateClientCurrentDirByRootFID(root_fid, new_fid)
+	// Several users can have the same root open, so move only the caller when it is known.
+	if sess, ok := session.FromContext(ctx); ok && sess != nil && sess.Username != "" {
+		h.fileServer.TrackClientDir(sess.Username, sess.CallbackAddr, root_fid, new_fid)
+	} else {
+		h.fileServer.TouchClientActivityByRootFID(root_fid)
+		h.fileServer.UpdateClientCurrentDirByRootFID(root_fid, new_fid)
+	}
 
 	log.Printf("ChangeDir: success - changed Dir to %v", fid)
 	return &pb.ChangeDirResponse{

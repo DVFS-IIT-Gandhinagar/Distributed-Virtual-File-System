@@ -117,7 +117,7 @@ The complete documentation is organized into modular guides:
 | [**Setup & Deployment Guide**](docs/setup.md) | Complete multi-node cluster deployment runbook for Raspberry Pis, Linux servers, systemd daemons, and development hosts. |
 | [**System & Hosting Architecture**](docs/architecture.md) | Inode data structures, FID identity, AFS workflows, 18 architectural design decisions, and IITGN campus workarounds (Fortinet, Gist, SANs). |
 | [**Client CLI Reference**](docs/client_cli.md) | Full syntax, flags, examples, and behavior for all 20 terminal shell commands. |
-| [**Client Caching & Push Callbacks**](docs/features/caching.md) | In-memory CNode tree, UUID cache files, push invalidations, 45s session TTL, and readline prompt protection. |
+| [**Client Caching & Push Callbacks**](docs/features/caching.md) | In-memory CNode tree, UUID cache files, push invalidations, and readline prompt protection. |
 | [**Sharing & Access Control Lists**](docs/features/sharing_acls.md) | Authoritative ACL propagation (DFS), `RootShare` protocol, and formal security invariants. |
 | [**Crash Recovery & Inode Persistence**](docs/features/crash_recovery.md) | Persistent InodeStore (`.dvfs_inodes_index.json`), MetaServer state snapshots, heartbeat isolation, and 4-terminal runbooks. |
 | [**Recycle Bin & Trash Subsystem**](docs/features/trash.md) | Two-tier deletion safety, collision-safe renaming, metadata fallback, and 9-case test runbook. |

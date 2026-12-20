@@ -117,8 +117,8 @@ When an event arrives at the client's callback listener (which binds to an ephem
 Broadcasting callbacks to every known client would degrade performance. The FileServer optimizes callbacks with strict session filtering:
 - **Directory Matching**: Callbacks are only delivered to sessions whose `currentDirFID` matches the directory where the event occurred.
 - **Origin Exclusion**: The user who triggered the modification is excluded from notifications (their local cache is already updated).
-- **Activity TTL**: Sessions with no activity for more than 45 seconds (`activeSessionTTL = 45 * time.Second`) are skipped.
-- **Failure Pruning**: If dialing a client's callback listener fails 3 consecutive times (`maxCallbackFailures = 3`), the session is purged from `fs.sessions`.
+- **Idle Users Included**: `ls` and cached reads never contact the FileServer, so a quiet session still receives callbacks. `activeSessionTTL` (45 seconds) only affects the active user count in the metrics.
+- **Failure Pruning**: If dialing a client's callback listener fails 3 consecutive times (`maxCallbackFailures = 3`), the session is purged from `fs.sessions`. The user's next `cd` or `refresh` adds it back.
 
 ### 2.5 Client Session Lifecycle: Graceful Disconnect & Re-Registration
 Maintaining accurate connection counts on FileServers and Admin Dashboards requires deterministic lifecycle hooks:
