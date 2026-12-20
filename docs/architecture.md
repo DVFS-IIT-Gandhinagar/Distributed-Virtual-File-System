@@ -265,7 +265,7 @@ sequenceDiagram
         end
     end
     CL->>FS: Close stream (EOF)
-    FS->>FS: Sync, recheck quota, rename staged file over the target, update sizes
+    FS->>FS: Sync to disk if this replaces content, recheck quota, rename staged file over the target, update sizes
     FS-->>CL: UploadFileResponse{success: true}
     FS--)Other Clients: Push Invalidate (callbackEventFileUpdated)
 ```
@@ -389,7 +389,7 @@ The following table documents the core architectural trade-offs and rationale:
 | **Persistence Atomicity** | Write-to-temp (`.tmp`) followed by atomic `os.Rename` | Prevents corrupted, half-written JSON files if power is lost during disk writes. |
 | **Zero-Trust TLS** | Mutual TLS 1.3 with offline Root CA ceremony | Node leaf certificates use DNS SANs (`dvfs1`..`dvfs9`) and dynamic SNI routing, decoupling encryption from dynamic DHCP IPs. |
 | **Client Path Resolution** | Local CNode tree navigation for `pwd` and `cd` | Eliminates network round trips during routine directory navigation; server confirms directory validity on access. |
-| **Atomic Uploads** | Chunks are staged in `.dvfs_uploads` and renamed into place when the stream ends | A file is always either the old or the new version, never a mix. A failed upload keeps the original, and running downloads finish with the version they started. |
+| **Atomic Uploads** | Chunks are staged in `.dvfs_uploads` and renamed into place when the stream ends | A file is always either the old or the new version, never a mix. A failed upload keeps the original, and running downloads finish with the version they started. Only replacements are synced to disk before the swap: a power cut can lose a new file uploaded seconds before, but never both versions of an old one. |
 | **Storage Quota & Scrapping** | Dynamic per-user quotas with mid-stream scrapping | Pre-flight checks prevent over-quota creations. Mid-stream overflow drops the staged bytes, which never count towards directory sizes. |
 | **Physical Host Disk Safety** | Enforced 20 GiB reserve floor (`DiskSafetyBuffer`) | Authoritatively blocks chunk writes if physical free space on host drops $\le 20\text{ GiB}$, preventing host OS lockups and journaling failure regardless of user logical quotas. |
 | **Remote SSH Orchestration** | Key-based SSH dispatch with scoped sudoers | Admin Console dispatches remote lifecycle and maintenance commands (`systemctl`, `journalctl`, `reboot`) over SSH tunnels without requiring root passwords or cluster-wide daemon daemons. |

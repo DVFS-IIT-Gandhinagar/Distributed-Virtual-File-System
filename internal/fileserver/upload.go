@@ -89,13 +89,26 @@ func (u *stagedUpload) targetLocked(size uint64) (*domain.Inode, error) {
 
 // commit swaps the upload into place. The inode stays, and with it the FID and the ACL.
 func (u *stagedUpload) commit() error {
+	u.fs.mu.RLock()
+	inode, err := u.targetLocked(u.size)
+	replaces := err == nil && inode.Size > 0
+	u.fs.mu.RUnlock()
+	if err != nil {
+		return err
+	}
 	// Without the sync, a power cut after the swap could lose the new version as well as the old.
-	if err := errors.Join(u.file.Sync(), u.file.Close()); err != nil {
+	// A new file has no old version to lose, and syncing takes longer than storing a small file.
+	if replaces {
+		if err := u.file.Sync(); err != nil {
+			return fmt.Errorf("failed to store upload: %w", err)
+		}
+	}
+	if err := u.file.Close(); err != nil {
 		return fmt.Errorf("failed to store upload: %w", err)
 	}
 	u.fs.mu.Lock()
 	defer u.fs.mu.Unlock()
-	inode, err := u.targetLocked(u.size) // again: other uploads may have used the quota since
+	inode, err = u.targetLocked(u.size) // again: other uploads may have used the quota since
 	if err != nil {
 		return err
 	}
