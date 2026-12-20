@@ -105,7 +105,7 @@ Explore the comprehensive guides and references below:
   - [Remote Orchestration & Alerts](features/cluster_orchestration.md): Remote SSH management, live log streaming, and deduplicated alerts.
   - [Authentication & Security](features/authentication.md): Google OAuth 2.0 PKCE, loopback listener, Server Session Tokens (SST), centralized PEP (`fs.Authorize`), dual-mode `SetQuota`, cluster mTLS, and Admin Web Console security.
 - [**Client CLI Reference**](client_cli.md): Complete manual for all 20 interactive shell commands, flags, syntax, and examples.
-- [**Project Artifacts**](artifacts.md): Downloadable academic poster (`Poster.pdf`), summary of research findings, and cross-compiled release binaries.
+- [**Project Artifacts**](artifacts.md): Downloadable academic posters ([Poster 1](assets/Poster_1.pdf), [Poster 2](assets/Poster_2.pdf)), summary of research findings, and cross-compiled release binaries.
 
 ---
 

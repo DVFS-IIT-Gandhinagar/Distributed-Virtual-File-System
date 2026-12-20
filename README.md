@@ -126,7 +126,7 @@ The complete documentation is organized into modular guides:
 | [**Telemetry & Performance Monitoring**](docs/features/admin_telemetry.md) | HTTP metrics sidecars, real-time chunked throughput, latency percentiles, and CSV exports. |
 | [**Remote Cluster Orchestration**](docs/features/cluster_orchestration.md) | Remote SSH execution, live journalctl streaming, deduplicated alerts, and command history. |
 | [**Authentication & Access Control**](docs/features/authentication.md) | SHA-256 password verification, constant-time checks, and cookie-authenticated WebSockets. |
-| [**Project Artifacts & Poster**](docs/artifacts.md) | Academic presentation poster (`Poster.pdf`) and research findings summary. |
+| [**Project Artifacts & Posters**](docs/artifacts.md) | Academic presentation posters ([Poster 1](docs/assets/Poster_1.pdf), [Poster 2](docs/assets/Poster_2.pdf)) and research findings summary. |
 
 ---
 

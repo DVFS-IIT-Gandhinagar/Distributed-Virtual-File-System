@@ -4,23 +4,24 @@ This page catalogs the formal deliverables, academic publications, and multi-pla
 
 ---
 
-## 1. Academic Presentation Poster
+## 1. Academic Presentation Posters
 
 The DVFS project was presented at the Indian Institute of Technology Gandhinagar (IIT Gandhinagar) as part of distributed systems coursework and research.
+
+| Poster | Authors | Download |
+|---|---|---|
+| **Poster 1**: Building DVFS, a Distributed 'Cloud' for our Campus | Romit Mohane, Umang Shikarvar | [**Poster_1.pdf**](assets/Poster_1.pdf) |
+| **Poster 2**: DVFS - Cloud for IITGN | Jaskirat Singh Maskeen, Shardul Junagade | [**Poster_2.pdf**](assets/Poster_2.pdf) |
+
+### Poster 1: Building DVFS
 
 - **Title**: Building DVFS, a Distributed 'Cloud' for our Campus: Architecture, Protocol Design, Caching, and Multi-User Consistency over gRPC
 - **Authors**: Romit Mohane, Umang Shikarvar
 - **Faculty Guide**: Prof. Abhishek Bichhawat
 - **Institute**: Department of Computer Science & Engineering, IIT Gandhinagar
+- **Download**: [**Poster 1 (PDF)**](assets/Poster_1.pdf)
 
-### Download Document
-Direct download link to the ready-to-print vector presentation poster:
-
-- [**Download Academic Poster (PDF)**](assets/Poster.pdf)
-
----
-
-### Poster Specification & Architectural Summary
+#### Poster Specification & Architectural Summary
 
 ```
 +---------------------------------------------------------------------------------------+
@@ -44,6 +45,22 @@ Direct download link to the ready-to-print vector presentation poster:
 1. **Low-Latency Interactive UX**: By maintaining an in-memory `CNode` tree mirroring the remote hierarchy, directory inspection commands (`ls`, `cd`, `pwd`, `viscache`) execute entirely in local userspace with zero network round trips.
 2. **Push-Driven Cache Invalidation**: Server-push gRPC callbacks eliminate polling traffic, ensuring connected clients observe updates immediately without repeatedly querying fileserver status.
 3. **Campus-Resilient Zero-Trust PKI**: Decoupling certificate validation from volatile DHCP IP addresses via DNS SANs enables headless cluster nodes to remain cryptographically authenticated across dynamic IP reassignments.
+
+### Poster 2: DVFS - Cloud for IITGN
+
+- **Title**: DVFS - Cloud for IITGN
+- **Authors**: Jaskirat Singh Maskeen, Shardul Junagade
+- **Faculty Guide**: Prof. Abhishek Bichhawat
+- **Institute**: Department of Computer Science & Engineering, IIT Gandhinagar
+- **Download**: [**Poster 2 (PDF)**](assets/Poster_2.pdf)
+
+#### What the Poster Covers
+1. **Architecture**: The client, MetaServer, FileServers, and Admin Console, and how they communicate.
+2. **Campus Workarounds**: Fixes for changing DHCP addresses, captive portal timeouts, and machines going to sleep.
+3. **Security**: Google OAuth 2.0 sign-in, server session tokens, centralized authorization, and mutual TLS 1.3 between nodes.
+4. **Meta-Storage**: Metadata in MongoDB, fileserver IDs that survive IP changes, and per-user quotas.
+5. **Stress Testing**: Cached versus network read latency, daemon CPU and memory use, and metadata latency with up to 500 concurrent virtual users.
+6. **Admin Console and Metrics**: Node metrics, a five-state alert engine, and batch commands over SSH.
 
 ---
 
