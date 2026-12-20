@@ -642,6 +642,9 @@ func (c *Client) GetFIDForPath(path string) (*domain.FID, error) {
 		return nil, fmt.Errorf("access denied: use show_trash to view trash contents")
 	}
 
+	// ChangeDir also moves this session on the fileserver. Move it back, or callbacks
+	// for the directory the user is really in stop arriving.
+	defer func() { _, _ = c.ChangeDirectory(".") }()
 	resp, err := c.serverConn.ChangeDir(context.Background(), &pb.ChangeDirRequest{
 		Fid:     c.currentFID.ToProto(),
 		RootFid: c.rootFID.ToProto(),

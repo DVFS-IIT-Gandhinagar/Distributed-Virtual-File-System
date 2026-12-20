@@ -3,7 +3,11 @@ package client
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	cbpb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/callback"
 	fspb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
@@ -139,6 +143,50 @@ func TestReadAfterRemoteDeleteAndRecreateIsFresh(t *testing.T) {
 	deliver(t, c, c.rootFID, callbackEventDirNewFile)
 	deliver(t, c, fid, callbackEventFileUpdated)
 	requireRead(t, h, "notes.txt", "recreated payload")
+}
+
+// The path is resolved with ChangeDir, which also moves where the fileserver thinks the client is.
+func TestDownloadByPathKeepsCurrentDirectoryNotifications(t *testing.T) {
+	t.Cleanup(withTempWorkingDir(t))
+	fsAddr, _, cleanup := startTestFileServerGRPC(t, "")
+	t.Cleanup(cleanup)
+	alice := connectTestClient(t, "alice", "alice", fsAddr)
+	t.Cleanup(alice.Disconnect)
+	if _, err := alice.CreateDirectory("docs"); err != nil {
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "docs")
+	if err := os.MkdirAll(local, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(local, "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alice.Upload(local); err != nil {
+		t.Fatal(err)
+	}
+
+	notices := make(chan string, 8)
+	alice.SetNotifyWriter(chanWriter(notices))
+	if err := alice.Download("docs/a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	remoteWrite(t, alice, "late.txt", "late")
+	select {
+	case got := <-notices:
+		if !strings.Contains(got, "[NOTIFY]") {
+			t.Fatalf("unexpected notice %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no notice for a change in the current directory after downloading docs/a.txt")
+	}
+}
+
+type chanWriter chan string
+
+func (w chanWriter) Write(p []byte) (int, error) {
+	w <- string(p)
+	return len(p), nil
 }
 
 // Run with -race: callbacks arrive on gRPC goroutines while the shell walks the same tree.
