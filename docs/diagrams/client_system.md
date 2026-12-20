@@ -118,19 +118,11 @@ sequenceDiagram
 
     FileServer->>CallbackServer: Invalidate RPC (new_version field multiplexing)
     
-    alt Event 1 (FILE_UPDATED)
-        CallbackServer->>CacheHandler: find CNode by FID
-        CacheHandler->>CacheHandler: delete .cache/UUID file
-        CacheHandler->>CacheHandler: set contentCached=false
-        CallbackServer->>ReadlinePrompt: notify via SetNotifyWriter
-    else Event 2 (DIR_NEW_FILE)
-        CallbackServer->>ReadlinePrompt: log notice to notify writer
-        CallbackServer-->>ReadlinePrompt: prompt user to refresh
-    else Event 3 (FILE_DELETED)
-        CallbackServer->>CacheHandler: evict CNode from curr.children
-        CacheHandler->>CacheHandler: delete cache file
-        CallbackServer->>ReadlinePrompt: notify
-    end
+    CallbackServer->>CallbackServer: queue FID on the Client
+    CallbackServer->>ReadlinePrompt: notify via SetNotifyWriter (updated, added or deleted)
+    ReadlinePrompt->>CacheHandler: next ls, read, cd or viscache
+    CacheHandler->>CacheHandler: take queued FIDs, drop cached content
+    CacheHandler->>FileServer: ListDir (current directory)
 ```
 
 ## 6. cd Command Navigation State

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	pb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
@@ -70,6 +71,11 @@ type Client struct {
 	cacheHandler  *CacheHandler
 	stopCallback  func() error
 	notifyWriter  io.Writer // readline-aware writer for notification messages
+
+	// Callbacks arrive on gRPC goroutines, but only the shell goroutine may touch the
+	// cache tree. FIDs wait here until the next command applies them.
+	invalidMu sync.Mutex
+	invalid   []*domain.FID
 }
 
 // Shared Roots with the user
@@ -119,6 +125,20 @@ func (c *Client) AuthToken() string {
 // AttachCacheHandler wires cache invalidation callbacks to the active cache handler.
 func (c *Client) AttachCacheHandler(cacheHandler *CacheHandler) {
 	c.cacheHandler = cacheHandler
+}
+
+func (c *Client) queueInvalidations(fids ...*domain.FID) {
+	c.invalidMu.Lock()
+	defer c.invalidMu.Unlock()
+	c.invalid = append(c.invalid, fids...)
+}
+
+func (c *Client) takeInvalidations() []*domain.FID {
+	c.invalidMu.Lock()
+	defer c.invalidMu.Unlock()
+	fids := c.invalid
+	c.invalid = nil
+	return fids
 }
 
 // SetNotifyWriter provides a readline-aware writer so notifications correctly

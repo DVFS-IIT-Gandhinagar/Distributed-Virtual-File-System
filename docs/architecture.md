@@ -346,16 +346,17 @@ sequenceDiagram
 
     loop For each target client (concurrent goroutines)
         FS->>CBT: Invalidate{fid, new_version: eventType}
+        CBT->>CBT: Queue fid
         alt eventType == FILE_UPDATED
-            CBT->>CHA: Delete .cache/<UUID> file & set contentCached=false
-            CBT->>CBT: Notify "[NOTIFY] File updated... Cache invalidated"
+            CBT->>CBT: Notify "[NOTIFY] File updated by another user"
         else eventType == DIR_NEW_FILE
-            CBT->>CBT: Notify "[NOTIFY] New file in directory. Please run refresh."
+            CBT->>CBT: Notify "[NOTIFY] New file uploaded or folder added"
         else eventType == FILE_DELETED
-            CBT->>CHA: Evict child CNode & unlink cache
-            CBT->>CBT: Notify "[NOTIFY] File deleted in directory. Please run refresh."
+            CBT->>CBT: Notify "[NOTIFY] A file or folder was deleted"
         end
     end
+    CHA->>CBT: Next command takes the queued fids
+    CHA->>CHA: Drop cached content & list the directory again
 ```
 
 ---
@@ -383,7 +384,7 @@ The following table documents the core architectural trade-offs and rationale:
 | **Trash & Recycle Bin Model** | Soft delete via `os.Rename` into `.trash/` | Protects users against accidental deletions. `fs.trashMeta` in-memory table records original parent (falls back to user root if parent was deleted). |
 | **Shared Directory Trash/Delete** | Owner can trash or delete shared directories | ACL state is cleaned under lock; MetaServer `RootUnshare` called after lock release so recipient menus update cleanly. |
 | **Notification Targeting** | Filtered by `currentDirFID` | Only clients actively browsing the affected directory receive callbacks, preventing broadcast noise across the cluster. |
-| **Cache Invalidation Semantics** | Invalidate file content; require explicit directory refresh | Deletes local UUID cache files immediately. Directory listings are refreshed via `refresh` or re-entering the folder to avoid unexpected terminal prompt changes. |
+| **Cache Invalidation Semantics** | Queue callbacks; apply them on the next command | The next `ls`, `read` or `cd` drops outdated content and lists the directory again. `cd` and `refresh` drop all cached content in the directory, in case a callback was lost. |
 | **Client Session Pruning** | Pruned after 3 consecutive callback failures | Automatically recovers resources and prevents lingering goroutines for ungracefully disconnected clients. |
 | **Persistence Atomicity** | Write-to-temp (`.tmp`) followed by atomic `os.Rename` | Prevents corrupted, half-written JSON files if power is lost during disk writes. |
 | **Zero-Trust TLS** | Mutual TLS 1.3 with offline Root CA ceremony | Node leaf certificates use DNS SANs (`dvfs1`..`dvfs9`) and dynamic SNI routing, decoupling encryption from dynamic DHCP IPs. |

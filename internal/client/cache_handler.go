@@ -69,7 +69,23 @@ func NewCacheHandler(c *Client, rootFID *domain.FID) *CacheHandler {
 	}
 }
 
+// applyInvalidations brings the cache up to date with the callbacks received since the last command.
+func (c *CacheHandler) applyInvalidations() {
+	fids := c.client.takeInvalidations()
+	if len(fids) == 0 {
+		return
+	}
+	for _, fid := range fids {
+		c.InvalidateFileByFID(fid)
+	}
+	// Callbacks are only sent for the current directory, so one listing covers them all.
+	if err := c.populateCurrentDirCache(); err != nil {
+		c.client.queueInvalidations(fids...) // still stale, try again on the next command
+	}
+}
+
 func (c *CacheHandler) VisualizeCache(indent string) {
+	c.applyInvalidations()
 	node := c.curr // will always be the current directory node
 	fmt.Println("Cache Structure:")
 	fmt.Printf("%s- %s (%s)\n", indent, node.Name, func() string {
@@ -102,6 +118,7 @@ func (c *CacheHandler) GetFileInfo() (*FileInfo, error) {
 
 // check for cache hit, if not then download file from server and update cache
 func (c *CacheHandler) ReadFile(s string) ([]byte, error) {
+	c.applyInvalidations()
 	// check if file exists in cache of current directory
 	fileNode, exists := c.curr.children[s]
 	if exists && fileNode.Type == domain.InodeTypeFile && fileNode.contentCached {
@@ -225,6 +242,7 @@ func (c *CacheHandler) Upload(s string) error {
 }
 
 func (c *CacheHandler) ChangeDirectory(s string) error {
+	c.applyInvalidations()
 	if s == ".trash" || strings.HasPrefix(s, ".trash/") {
 		return fmt.Errorf("access denied: use show_trash to view trash contents")
 	}
@@ -289,6 +307,7 @@ func (c *CacheHandler) DeleteFromTrash(name string) error {
 }
 
 func (c *CacheHandler) ListFiles() ([]*FileInfo, error) {
+	c.applyInvalidations()
 	// read from cache of current directory
 	files := make([]*FileInfo, 0)
 	for _, child := range c.curr.children {

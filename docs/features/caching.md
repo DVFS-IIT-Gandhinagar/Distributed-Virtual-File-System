@@ -109,9 +109,11 @@ The FileServer callback sender (`internal/fileserver/callback_server.go`) issues
 In the Protocol Buffer schema (`api/callback/callback.proto`), these event codes are transmitted over the `uint64 new_version` field of `InvalidateRequest`, allowing backward compatibility with standard version invalidation semantics while delivering rich event notifications to active client sessions.
 
 When an event arrives at the client's callback listener (which binds to an ephemeral `0.0.0.0:0` port, `internal/client/callback_server.go`):
-1. **`FILE_UPDATED`**: Searches the active directory for the matching FID, deletes the local `./.cache/<contentUID>` file, sets `contentCached = false`, and logs a cache invalidation notice.
-2. **`DIR_NEW_FILE`**: Logs a notice alerting the user that a new file was created in their current directory.
-3. **`FILE_DELETED`**: Evicts the deleted node from `curr.children`, deletes any associated local cache file, and alerts the user.
+1. **`FILE_UPDATED`**: Logs a notice that a file was changed by another user.
+2. **`DIR_NEW_FILE`**: Logs a notice that a file or folder was added to the current directory.
+3. **`FILE_DELETED`**: Logs a notice that a file or folder was removed from the current directory.
+
+The listener only queues the FID and prints the notice. The next `ls`, `read`, `cd` or `viscache` drops the cached content and lists the directory again, so `refresh` is not needed. This keeps the cache tree on a single goroutine.
 
 ### 2.4 Callback Session Targeting & Failure Pruning
 Broadcasting callbacks to every known client would degrade performance. The FileServer optimizes callbacks with strict session filtering:
