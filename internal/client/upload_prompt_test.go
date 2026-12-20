@@ -134,3 +134,41 @@ func TestUnusedName(t *testing.T) {
 		assert.Equal(t, tt.want, unusedName(tt.name, tt.isDir, existing))
 	}
 }
+
+// "." and ".." are not names, so they upload under the folder's real name, as any other path does.
+// The client's own cache, kept in the folder it started in, is not part of that folder's files.
+func TestUploadCommand_DotUploadsTheFolderByName(t *testing.T) {
+	for _, line := range []string{"upload .", "upload ./", "upload sub/.."} {
+		t.Run(line, func(t *testing.T) {
+			fsAddr, _, cleanup := startTestFileServerGRPC(t, "")
+			defer cleanup()
+			c := connectTestClient(t, "alice", "alice", fsAddr)
+			project := filepath.Join(t.TempDir(), "project")
+			require.NoError(t, os.MkdirAll(filepath.Join(project, "sub"), 0755))
+			require.NoError(t, os.WriteFile(filepath.Join(project, "notes.txt"), []byte("hi"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(project, "sub", "x.txt"), []byte("x"), 0644))
+			for _, cache := range []string{filepath.Join(project, CacheDir), filepath.Join(project, "sub", ".cache")} {
+				require.NoError(t, os.MkdirAll(cache, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(cache, "c"), []byte("cached"), 0644))
+			}
+			t.Chdir(project)
+
+			h := NewCobraHandler(NewCacheHandler(c, c.rootFID))
+			h.ask = func(string) (string, error) { t.Fatal("nothing is taken, so nothing to ask"); return "", nil }
+			require.NoError(t, h.execute(line))
+			assert.Equal(t, map[string]string{
+				"project/notes.txt": "hi", "project/sub/x.txt": "x", "project/sub/.cache/c": "cached",
+			}, serverFiles(t, c))
+		})
+	}
+}
+
+func TestUploadName(t *testing.T) {
+	root := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	_, err := uploadName(root)
+	assert.ErrorContains(t, err, "root")
+
+	name, err := uploadName(filepath.Join(t.TempDir(), "photos") + string(filepath.Separator))
+	require.NoError(t, err)
+	assert.Equal(t, "photos", name)
+}

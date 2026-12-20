@@ -506,7 +506,34 @@ func (c *Client) CreateFile(name string) (*FileInfo, error) {
 
 // Upload uploads a file or a directory recursively under its own name, returning the FID
 func (c *Client) Upload(localPath string) (*domain.FID, error) {
-	return c.UploadAs(localPath, filepath.Base(localPath))
+	name, err := uploadName(localPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.UploadAs(localPath, name)
+}
+
+// isCacheDir reports whether path is the folder this client keeps its downloads in.
+func isCacheDir(path string) bool {
+	if filepath.Base(path) != filepath.Base(CacheDir) {
+		return false
+	}
+	dir, err1 := os.Stat(path)
+	cache, err2 := os.Stat(CacheDir)
+	return err1 == nil && err2 == nil && os.SameFile(dir, cache)
+}
+
+// uploadName returns the name a local file or folder is uploaded under. "." and ".." have no name
+// of their own, so the folder they stand for gives it, as when the folder is dragged into a drive.
+func uploadName(localPath string) (string, error) {
+	abs, err := filepath.Abs(localPath)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(abs) == abs {
+		return "", fmt.Errorf("cannot upload %s: the root of a drive has no name; cd into it and upload what is inside", localPath)
+	}
+	return filepath.Base(abs), nil
 }
 
 // UploadAs uploads a file or a directory recursively under the given name. A file that already has
@@ -560,6 +587,11 @@ func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) 
 		}
 		upload := c.uploadFileInternal
 		switch {
+		case entry.IsDir() && isCacheDir(fullPath):
+			// "upload ." in the folder the client started in would copy downloads back, among
+			// them files others shared with the user.
+			c.Notify("Skipped %s: it is this client's download cache\n", fullPath)
+			continue
 		case entry.IsDir():
 			upload = c.uploadRecursive
 		case !entry.Type().IsRegular():

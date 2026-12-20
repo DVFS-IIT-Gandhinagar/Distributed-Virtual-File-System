@@ -29,7 +29,10 @@ func (h *CobraHandler) upload(localPath string, replace, keepBoth bool) error {
 		existing[f.Name] = f
 	}
 
-	name := filepath.Base(localPath)
+	name, err := uploadName(localPath)
+	if err != nil {
+		return err
+	}
 	if old := existing[name]; old != nil {
 		newName := unusedName(name, info.IsDir(), existing)
 		sameKind := info.IsDir() == (old.Type == domain.InodeTypeDirectory)

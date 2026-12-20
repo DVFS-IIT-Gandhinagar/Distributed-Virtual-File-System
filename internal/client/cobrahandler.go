@@ -136,7 +136,7 @@ func (h *CobraHandler) setupCommands() {
 	uploadCmd := &cobra.Command{
 		Use:   "upload <local_path>",
 		Short: "Upload a file or folder to the current directory",
-		Long:  "Upload a file or folder to the current directory. If the name is already taken, you are asked whether to replace it, keep both or cancel, unless a flag says so.",
+		Long:  "Upload a file or folder to the current directory under its own name; \"upload .\" uploads the folder you are in. If the name is already taken, you are asked whether to replace it, keep both or cancel, unless a flag says so.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			replace, _ := cmd.Flags().GetBool("replace")
