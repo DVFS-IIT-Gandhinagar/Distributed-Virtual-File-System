@@ -75,6 +75,32 @@ func listed(t *testing.T, h *CacheHandler, name string) bool {
 	return false
 }
 
+// Callbacks only cover the current directory, so a copy cached before leaving it cannot be trusted.
+func TestReadAfterReturningToDirectoryIsFresh(t *testing.T) {
+	for _, back := range []string{"..", "/"} {
+		t.Run("cd "+back, func(t *testing.T) {
+			h, c := setupUnreachableClient(t)
+			if err := h.ChangeDirectory("docs"); err != nil {
+				t.Fatal(err)
+			}
+			remoteWrite(t, c, "notes.txt", "modified payload")
+			if err := h.ChangeDirectory(back); err != nil {
+				t.Fatal(err)
+			}
+			requireRead(t, h, "notes.txt", "modified payload")
+		})
+	}
+}
+
+func TestReadAfterRefreshIsFreshWhenCallbackWasMissed(t *testing.T) {
+	h, c := setupUnreachableClient(t)
+	remoteWrite(t, c, "notes.txt", "modified payload")
+	if err := h.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	requireRead(t, h, "notes.txt", "modified payload")
+}
+
 func TestListingFollowsCallbacksWithoutRefresh(t *testing.T) {
 	h, c := setupUnreachableClient(t)
 
@@ -97,6 +123,22 @@ func TestListingFollowsCallbacksWithoutRefresh(t *testing.T) {
 	if listed(t, h, "notes.txt") {
 		t.Fatal("notes.txt is still listed after its callback")
 	}
+}
+
+// A recreated file has a new FID, so its update callback does not match the cached entry.
+func TestReadAfterRemoteDeleteAndRecreateIsFresh(t *testing.T) {
+	h, c := setupUnreachableClient(t)
+	resp, err := c.serverConn.DeleteFile(context.Background(), &fspb.DeleteFileRequest{
+		Fid: h.curr.children["notes.txt"].fid.ToProto(), RootUser: "alice",
+	})
+	if err != nil || !resp.Success {
+		t.Fatalf("remote delete failed: resp=%+v err=%v", resp, err)
+	}
+	fid := remoteWrite(t, c, "notes.txt", "recreated payload")
+	deliver(t, c, c.rootFID, callbackEventFileDeleted)
+	deliver(t, c, c.rootFID, callbackEventDirNewFile)
+	deliver(t, c, fid, callbackEventFileUpdated)
+	requireRead(t, h, "notes.txt", "recreated payload")
 }
 
 // Run with -race: callbacks arrive on gRPC goroutines while the shell walks the same tree.

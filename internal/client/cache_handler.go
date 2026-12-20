@@ -84,6 +84,26 @@ func (c *CacheHandler) applyInvalidations() {
 	}
 }
 
+// dropContent forgets a file's cached content, so the next read downloads it.
+func dropContent(node *CNode) {
+	if node.contentUID != "" {
+		if err := os.Remove(filepath.Join(CacheDir, node.contentUID)); err != nil && !os.IsNotExist(err) {
+			log.Printf("Error removing cached file %s: %v", node.contentUID, err)
+		}
+	}
+	node.contentCached = false
+	node.contentUID = ""
+}
+
+// reloadCurrentDir re-lists the current directory and drops its cached content. Changes made
+// while the user was elsewhere, or whose callback was lost, were never announced.
+func (c *CacheHandler) reloadCurrentDir() error {
+	for _, child := range c.curr.children {
+		dropContent(child)
+	}
+	return c.populateCurrentDirCache()
+}
+
 func (c *CacheHandler) VisualizeCache(indent string) {
 	c.applyInvalidations()
 	node := c.curr // will always be the current directory node
@@ -254,7 +274,7 @@ func (c *CacheHandler) ChangeDirectory(s string) error {
 		}
 		c.curr = c.root
 		c.client.ChangeCurrentFID(c.curr.fid)
-		return c.populateCurrentDirCache()
+		return c.reloadCurrentDir()
 	case "..":
 		// Check if we're at the root (either own root or shared directory root)
 		if c.curr == c.root {
@@ -271,7 +291,7 @@ func (c *CacheHandler) ChangeDirectory(s string) error {
 			c.curr = c.root
 		}
 		c.client.ChangeCurrentFID(c.curr.fid)
-		return c.populateCurrentDirCache()
+		return c.reloadCurrentDir()
 	default:
 		// check if directory exists in cache of current directory
 		dirNode, exists := c.curr.children[s]
@@ -281,7 +301,7 @@ func (c *CacheHandler) ChangeDirectory(s string) error {
 			}
 			c.curr = dirNode
 			c.client.ChangeCurrentFID(c.curr.fid) // change FID in client to reflect new current directory
-			_ = c.populateCurrentDirCache()       // refresh cache each time you cd into dir
+			_ = c.reloadCurrentDir()              // refresh cache each time you cd into dir
 			return nil
 		} else {
 			// directory not found in cache
@@ -335,7 +355,7 @@ func (c *CacheHandler) Refresh() error {
 	}
 
 	// 2. Refresh current directory cache
-	return c.populateCurrentDirCache()
+	return c.reloadCurrentDir()
 }
 
 func (c *CacheHandler) Path() (string, error) {
@@ -384,6 +404,9 @@ func (c *CacheHandler) populateCurrentDirCache() error {
 	newChildren := make(map[string]*CNode, len(files))
 	for _, file := range files {
 		if existing, ok := oldChildren[file.Name]; ok {
+			if existing.fid == nil || existing.fid.String() != file.FID.String() {
+				dropContent(existing) // deleted and recreated under the same name
+			}
 			existing.Name = file.Name
 			existing.Type = file.Type
 			existing.fid = file.FID
@@ -464,6 +487,9 @@ func (c *CacheHandler) populateNodeCache(node *CNode) error {
 	newChildren := make(map[string]*CNode, len(files))
 	for _, file := range files {
 		if existing, ok := oldChildren[file.Name]; ok {
+			if existing.fid == nil || existing.fid.String() != file.FID.String() {
+				dropContent(existing) // deleted and recreated under the same name
+			}
 			existing.Name = file.Name
 			existing.Type = file.Type
 			existing.fid = file.FID
@@ -535,13 +561,7 @@ func (c *CacheHandler) InvalidateFileByFID(fid *domain.FID) (string, bool) {
 	}
 
 	if node.Type == domain.InodeTypeFile {
-		if node.contentCached && node.contentUID != "" {
-			if err := os.Remove(filepath.Join(CacheDir, node.contentUID)); err != nil && !os.IsNotExist(err) {
-				log.Printf("Error removing invalidated cache file %s: %v", node.contentUID, err)
-			}
-		}
-		node.contentCached = false
-		node.contentUID = ""
+		dropContent(node)
 	}
 
 	return strings.TrimSuffix(path, "/"), true

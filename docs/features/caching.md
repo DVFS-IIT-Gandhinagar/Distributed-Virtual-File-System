@@ -59,7 +59,7 @@ type CNode struct {
 
 - **Tree Mirroring**: When navigating with `cd`, the client walks its local CNode tree.
 - **Size Caching**: Unlike early development prototypes, file sizes are cached directly in `CNode.Size` and updated whenever `ListFilesAt` or upload operations execute.
-- **In-Place Cache Merging**: When running `refresh` or re-entering a directory, `populateCurrentDirCache` merges server listings into existing CNodes. If a file is already cached and its size has not changed, its `contentCached` status and local UUID file are preserved. Old CNodes whose names still appear in the server listing are updated in-place, new server entries create fresh CNodes, and removed entries are dropped.
+- **In-Place Cache Merging**: When running `refresh` or re-entering a directory, `populateCurrentDirCache` merges server listings into existing CNodes. `cd` and `refresh` first drop the cached content of every file in the directory, because changes made while the user was elsewhere, or whose callback was lost, were never announced. Old CNodes whose names still appear in the server listing are updated in-place, new server entries create fresh CNodes, and removed entries are dropped.
 
 #### CNode Lifecycle State Machine
 
