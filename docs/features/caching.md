@@ -101,8 +101,8 @@ The FileServer callback sender (`internal/fileserver/callback_server.go`) issues
 | Event Constant           | Enum Value | Trigger Source                             |
 +--------------------------+------------+--------------------------------------------+
 | callbackEventFileUpdated | 1          | UploadFile stream close (file hash changed) |
-| callbackEventDirNewFile  | 2          | CreateFile RPC or UploadFile stream open   |
-| callbackEventFileDeleted | 3          | DeleteFile RPC handler                     |
+| callbackEventDirNewFile  | 2          | CreateFile RPC (file or folder), restore   |
+| callbackEventFileDeleted | 3          | Delete, trash, or a failed upload removed  |
 +--------------------------+------------+--------------------------------------------+
 ```
 

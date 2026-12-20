@@ -548,11 +548,9 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	}
 
 	log.Printf("CreateFile: success - created %s with FID %s", req.Name, fid.String())
-	if fileType == domain.InodeTypeFile {
-		// Not effectiveUser: without a session it is the folder's owner, who may not be the creator.
-		creator, _ := session.UsernameFromContext(ctx)
-		h.fileServer.NotifyNewFileInDir(parentFID, req.Name, creator)
-	}
+	// Not effectiveUser: without a session it is the folder's owner, who may not be the creator.
+	creator, _ := session.UsernameFromContext(ctx)
+	h.fileServer.NotifyNewFileInDir(parentFID, req.Name, creator)
 
 	return &pb.CreateFileResponse{
 		Success: true,
@@ -578,7 +576,9 @@ func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, us
 	}
 
 	log.Printf("[FILESERVER] Scrapping partially uploaded file '%s' (FID: %s) for user '%s'", name, childInode.FID.String(), user)
-	_ = h.fileServer.DeleteFile(childInode.FID, user, false)
+	if err := h.fileServer.DeleteFile(childInode.FID, user, false); err == nil {
+		h.fileServer.NotifyFileDeletedInDir(parentFID, name, user) // CreateFile already announced it
+	}
 }
 
 // UploadFile uploads the file chunk by chunk
@@ -925,20 +925,7 @@ func (h *GRPCHandler) DeleteFile(ctx context.Context, req *pb.DeleteFileRequest)
 	}
 
 	// Capture parent directory and name before deletion for callbacks.
-	var parentFIDForNotify *domain.FID
-	var deletedName string
-	h.fileServer.mu.RLock()
-	if inode, inodeErr := h.fileServer.GetInode(fid); inodeErr == nil {
-		deletedName = inode.Name
-		if inode.Parent != nil && inode.Parent.FID != nil {
-			parentFIDForNotify = &domain.FID{
-				FileServerID:     inode.Parent.FID.FileServerID,
-				InodeID:          inode.Parent.FID.InodeID,
-				GenerationNumber: inode.Parent.FID.GenerationNumber,
-			}
-		}
-	}
-	h.fileServer.mu.RUnlock()
+	parentFIDForNotify, deletedName := h.fileServer.parentAndName(fid)
 
 	// Get recursive flag from request (defaults to false for safety)
 	recursive := req.Recursive
@@ -996,12 +983,16 @@ func (h *GRPCHandler) TrashFile(ctx context.Context, req *pb.TrashFileRequest) (
 		return &pb.TrashFileResponse{Success: false, Error: "user is required"}, nil
 	}
 
+	parentFID, name := h.fileServer.parentAndName(fid) // before it moves to .trash
+
 	trashedName, err := h.fileServer.TrashFile(fid, effectiveUser, req.Recursive)
 	if err != nil {
 		log.Printf("TrashFile: error - %v", err)
 		opErr = err
 		return &pb.TrashFileResponse{Success: false, Error: err.Error()}, nil
 	}
+
+	h.fileServer.NotifyFileDeletedInDir(parentFID, name, effectiveUser)
 
 	return &pb.TrashFileResponse{Success: true, TrashedName: trashedName}, nil
 }
@@ -1049,6 +1040,9 @@ func (h *GRPCHandler) RestoreFile(ctx context.Context, req *pb.RestoreFileReques
 		opErr = err
 		return &pb.RestoreFileResponse{Success: false, Error: err.Error()}, nil
 	}
+
+	parentFID, _ := h.fileServer.parentAndName(fid)
+	h.fileServer.NotifyNewFileInDir(parentFID, restoredName, req.Username)
 
 	return &pb.RestoreFileResponse{Success: true, RestoredName: restoredName}, nil
 }

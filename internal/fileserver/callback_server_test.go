@@ -127,6 +127,45 @@ func TestNotify_ReachesIdleViewer(t *testing.T) {
 	requireNotified(t, notified, bob)
 }
 
+func TestNotify_EveryFolderChange(t *testing.T) {
+	_, h, dir, notified := sharedDirWithBob(t)
+	ctx := contextWithUser(alice)
+
+	made, err := h.CreateFile(ctx, &pb.CreateFileRequest{
+		Name: "sub", RootUser: alice, Fid: dir.ToProto(), Type: pb.InodeType_DIRECTORY,
+	})
+	require.NoError(t, err)
+	require.True(t, made.Success, made.Error)
+
+	steps := []struct {
+		name string
+		run  func()
+	}{
+		{"mkdir", func() {}},
+		{"trash", func() {
+			resp, err := h.TrashFile(ctx, &pb.TrashFileRequest{Fid: made.Fid, RootUser: alice})
+			require.NoError(t, err)
+			require.True(t, resp.Success, resp.Error)
+		}},
+		{"restore", func() {
+			resp, err := h.RestoreFile(ctx, &pb.RestoreFileRequest{Fid: made.Fid, RootUser: alice, Username: alice})
+			require.NoError(t, err)
+			require.True(t, resp.Success, resp.Error)
+		}},
+		{"failed upload removed", func() {
+			_, err := h.fileServer.CreateFile(dir, "partial.txt", alice, domain.InodeTypeFile)
+			require.NoError(t, err)
+			h.cleanupFailedUpload(dir, "partial.txt", alice)
+		}},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			s.run()
+			requireNotified(t, notified, bob)
+		})
+	}
+}
+
 func TestChangeDir_MovesOnlyTheCaller(t *testing.T) {
 	fs, h, dir, notified := sharedDirWithBob(t)
 	_, err := fs.CreateFile(dir, "sub", alice, domain.InodeTypeDirectory)

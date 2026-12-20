@@ -225,6 +225,18 @@ func (fs *FileServer) sendInvalidate(target clientSession, changedFID *domain.FI
 	fs.recordCallbackResult(target.username, true)
 }
 
+// parentAndName returns a copy of the inode's parent FID and its name, or (nil, "") if unknown.
+func (fs *FileServer) parentAndName(fid *domain.FID) (*domain.FID, string) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	inode, err := fs.GetInode(fid)
+	if err != nil || inode.Parent == nil || inode.Parent.FID == nil {
+		return nil, ""
+	}
+	parent := *inode.Parent.FID
+	return &parent, inode.Name
+}
+
 // NotifyFileUpdated notifies active users in the same current directory about file changes.
 func (fs *FileServer) NotifyFileUpdated(parentFID *domain.FID, name, originUsername string) {
 	if parentFID == nil || name == "" {
@@ -264,7 +276,7 @@ func (fs *FileServer) NotifyFileUpdated(parentFID *domain.FID, name, originUsern
 	}
 }
 
-// NotifyNewFileInDir notifies active users in the same directory that a new file was uploaded.
+// NotifyNewFileInDir notifies active users in the same directory that a file or folder was added.
 func (fs *FileServer) NotifyNewFileInDir(parentFID *domain.FID, name, originUsername string) {
 	if parentFID == nil || name == "" {
 		return
@@ -286,7 +298,7 @@ func (fs *FileServer) NotifyNewFileInDir(parentFID *domain.FID, name, originUser
 	}
 }
 
-// NotifyFileDeletedInDir notifies active users in the same directory that a file was deleted.
+// NotifyFileDeletedInDir notifies active users in the same directory that a file or folder was removed.
 func (fs *FileServer) NotifyFileDeletedInDir(parentFID *domain.FID, name, originUsername string) {
 	if parentFID == nil || name == "" {
 		return
