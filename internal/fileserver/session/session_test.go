@@ -189,6 +189,23 @@ func TestSessionStore_EvictsTheLongestIdleSession(t *testing.T) {
 	}
 }
 
+func TestSessionStore_ClientSwitchingUsersFreesTheSession(t *testing.T) {
+	store := NewStore(10*time.Minute, 1*time.Second)
+	defer store.Close()
+
+	first, _ := GenerateSST()
+	if _, err := store.CreateSession(first, "alice@gmail.com", "shared-pc", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession for alice failed: %v", err)
+	}
+	second, _ := GenerateSST()
+	if _, err := store.CreateSession(second, "bob@gmail.com", "shared-pc", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession for bob failed: %v", err)
+	}
+	if hashes := store.userSessions["alice@gmail.com"]; len(hashes) != 0 {
+		t.Fatalf("alice still has %d sessions listed after her client signed in as bob", len(hashes))
+	}
+}
+
 func TestSessionStore_Revocation(t *testing.T) {
 	store := NewStore(10*time.Minute, 1*time.Second)
 	defer store.Close()

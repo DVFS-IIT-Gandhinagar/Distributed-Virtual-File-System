@@ -224,7 +224,6 @@ func TestUploadFile_TargetTrashedMeanwhile(t *testing.T) {
 	}
 }
 
-// Only the first message's folder is authorized, so later messages must not redirect the upload.
 func TestUploadFile_LaterMessagesCannotChangeTheFolder(t *testing.T) {
 	fs, h, dir := newUploadTest(t)
 	victimDir, err := fs.GetUserRoot(bob, bob)
@@ -233,11 +232,13 @@ func TestUploadFile_LaterMessagesCannotChangeTheFolder(t *testing.T) {
 		_, err := fs.CreateFile(d, "a.txt", alice, domain.InodeTypeFile)
 		require.NoError(t, err)
 	}
-	require.NoError(t, h.UploadFile(&mockUploadServer{ctx: contextWithUser(alice), requests: []*pb.UploadFileRequest{
+	stream := &mockUploadServer{ctx: contextWithUser(alice), requests: []*pb.UploadFileRequest{
 		{ParentFid: dir.ToProto(), Name: "a.txt", Chunk: []byte("one ")},
 		{ParentFid: victimDir.ToProto(), Name: "a.txt", Offset: 4, Chunk: []byte("two")},
-	}}))
-	requireStored(t, fs, dir, "a.txt", []byte("one two"))
+	}}
+	require.NoError(t, h.UploadFile(stream))
+	require.False(t, stream.response.Success)
+	assert.Contains(t, stream.response.Error, "same file")
 	requireStored(t, fs, victimDir, "a.txt", nil)
 }
 

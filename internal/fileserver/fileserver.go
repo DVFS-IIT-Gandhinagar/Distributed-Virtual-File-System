@@ -910,16 +910,17 @@ func (fs *FileServer) checkStorageQuotaWithAdditional(username string, additiona
 	return nil
 }
 
-// checkRoomForUpload checks, before any data is sent, that name in a folder may become size bytes long.
-// Replacing a file is charged for the growth only, but the disk holds both versions until the upload ends.
-func (fs *FileServer) checkRoomForUpload(username string, parentFID *domain.FID, name string, size uint64) error {
+// checkRoomForUpload checks, before any data is sent, that name in an authorized folder may become
+// size bytes long. It takes the folder Authorize returned, because the quota error tells how much
+// room the folder's owner has left. Replacing a file is charged for the growth only, but the disk
+// holds both versions until the upload ends.
+func (fs *FileServer) checkRoomForUpload(authorized *domain.Inode, name string, size uint64) error {
 	fs.mu.RLock()
-	inode, err := fs.childFileLocked(parentFID, name)
-	if err != nil { // a new file or folder
-		fs.mu.RUnlock()
-		return fs.checkStorageQuotaWithAdditional(username, size)
+	growth := size
+	if old, err := fs.GetChildInodeByName(authorized, name); err == nil && old.Type == domain.InodeTypeFile {
+		growth = size - min(size, old.Size)
 	}
-	err = fs.checkQuotaLocked(inode, size-min(size, inode.Size))
+	err := fs.checkQuotaLocked(authorized, growth)
 	fs.mu.RUnlock()
 	if err != nil {
 		return err
@@ -929,8 +930,8 @@ func (fs *FileServer) checkRoomForUpload(username string, parentFID *domain.FID,
 
 // checkDiskSpace verifies that n more bytes leave the 20 GiB safety buffer free on the physical disk.
 func (fs *FileServer) checkDiskSpace(n uint64) error {
-	_, _, diskFree, _ := readDiskStats(fs.rootDir)
-	if diskFree == 0 { // unknown
+	diskTotal, _, diskFree, _ := readDiskStats(fs.rootDir)
+	if diskTotal == 0 { // this OS gives no disk statistics; a full disk still reports its size
 		return nil
 	}
 	usableFree := uint64(0)

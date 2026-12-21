@@ -92,20 +92,8 @@ func (s *Store) CreateSession(
 
 	// 2. Per-User Limit Enforcement. The longest idle session goes, not the oldest: a window closed
 	// without exit keeps its session until it expires, and the oldest one may still be in use.
-	userHashes := s.userSessions[username]
-	if len(userHashes) >= s.perUserLimit {
-		var idlest string
-		var idleSince time.Time
-		for _, hash := range userHashes {
-			sess, ok := s.sessions[hash]
-			if !ok {
-				idlest = hash // already gone, so dropping it costs nobody a session
-				break
-			}
-			if idlest == "" || sess.LastSeenAt.Before(idleSince) {
-				idlest, idleSince = hash, sess.LastSeenAt
-			}
-		}
+	if len(s.userSessions[username]) >= s.perUserLimit {
+		idlest := s.idlestSessionLocked(username)
 		if oldSess, ok := s.sessions[idlest]; ok {
 			delete(s.clientIndex, oldSess.ClientID)
 		}
@@ -116,10 +104,12 @@ func (s *Store) CreateSession(
 		}
 	}
 
-	// Remove previous session for same clientID if any
+	// Remove previous session for same clientID if any. It may belong to another user.
 	if prevHash, exists := s.clientIndex[clientID]; exists {
+		if prev, ok := s.sessions[prevHash]; ok {
+			s.removeFromUserSliceLocked(prev.Username, prevHash)
+		}
 		delete(s.sessions, prevHash)
-		s.removeFromUserSliceLocked(username, prevHash)
 	}
 
 	sess := &Session{
@@ -306,6 +296,17 @@ func (s *Store) purgeExpiredLocked(now time.Time) {
 	if len(expiredHashes) > 0 {
 		log.Printf("[SESSION SWEEPER] Cleaned %d expired sessions; %d active remaining", len(expiredHashes), len(s.sessions))
 	}
+}
+
+func (s *Store) idlestSessionLocked(username string) string {
+	var idlest string
+	var idleSince time.Time
+	for _, hash := range s.userSessions[username] {
+		if sess, ok := s.sessions[hash]; ok && (idlest == "" || sess.LastSeenAt.Before(idleSince)) {
+			idlest, idleSince = hash, sess.LastSeenAt
+		}
+	}
+	return idlest
 }
 
 func (s *Store) removeFromUserSliceLocked(username, hashID string) {

@@ -521,7 +521,7 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	parentFID := domain.FIDFromProto(req.Fid)
 
 	// Authorize caller has write permission on parent directory
-	_, caller, authErr := h.fileServer.Authorize(ctx, parentFID, PermWrite)
+	parent, caller, authErr := h.fileServer.Authorize(ctx, parentFID, PermWrite)
 	if authErr != nil {
 		opErr = authErr
 		return &pb.CreateFileResponse{
@@ -535,8 +535,7 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 		effectiveUser = caller
 	}
 
-	// After authorization: the error says how much room the folder's owner has left.
-	err := h.fileServer.checkRoomForUpload(req.RootUser, parentFID, req.Name, req.Size)
+	err := h.fileServer.checkRoomForUpload(parent, req.Name, req.Size)
 	if err != nil {
 		log.Println(err)
 		opErr = err
@@ -606,7 +605,7 @@ func (h *GRPCHandler) receiveUpload(stream pb.FileServer_UploadFileServer) (refu
 		return errors.New("missing parentFid"), nil
 	}
 
-	// Only the first message decides where the upload goes, because only that folder is authorized.
+	// Only the first message's folder is authorized, so a later message may not name another file.
 	parentFID, name, user := domain.FIDFromProto(req.ParentFid), req.Name, req.User
 	if _, _, err := h.fileServer.Authorize(stream.Context(), parentFID, PermWrite); err != nil {
 		return err, nil
@@ -636,6 +635,9 @@ func (h *GRPCHandler) receiveUpload(stream pb.FileServer_UploadFileServer) (refu
 			sess.Touch(time.Now())
 		}
 
+		if (req.ParentFid != nil && domain.FIDFromProto(req.ParentFid).String() != parentFID.String()) || (req.Name != "" && req.Name != name) {
+			return errors.New("an upload must name the same file in every message"), nil
+		}
 		if err := up.write(req.Offset, req.Chunk); err != nil {
 			return err, nil
 		}
