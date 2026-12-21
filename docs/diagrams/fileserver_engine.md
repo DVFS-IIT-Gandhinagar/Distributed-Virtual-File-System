@@ -42,7 +42,7 @@ graph TD
 
 ## 2. Upload File Workflow
 
-The complete lifecycle of a file upload, including chunking, disk checks, quota checks, hashing, and invalidation.
+The complete lifecycle of a file upload, including chunking, disk checks, quota checks, staging, and invalidation.
 
 ```mermaid
 sequenceDiagram
@@ -53,7 +53,7 @@ sequenceDiagram
     participant CB as CallbackServer
 
     Client->>Handler: UploadFile (Stream)
-    Handler->>FS: checkStorageQuotaWithAdditional(user, size)
+    Handler->>FS: checkRoomForUpload(user, parentFID, name, size)
     FS-->>Handler: Quota OK (Logical & Physical)
     
     Handler->>FS: CreateFile(parentFID, name, user, type)
@@ -63,19 +63,21 @@ sequenceDiagram
 
     loop For each 4MB chunk
         Client->>Handler: Send Chunk
-        Handler->>FS: WriteFile(parentFID, name, offset, chunk)
-        FS-->>Handler: Chunk written
-        alt Quota Breach Mid-stream
+        Handler->>FS: stagedUpload.write(offset, chunk)
+        FS-->>Handler: Chunk appended to .dvfs_uploads
+        alt Quota Breach or Lost Connection Mid-stream
+            Handler->>FS: stagedUpload.discard()
+            FS-->>Handler: Staged file dropped, original untouched
             Handler->>FS: cleanupFailedUpload()
-            FS-->>Handler: Inode deleted, quota rolled back
+            FS-->>Handler: Empty file removed if CreateFile made it for this upload
         end
     end
 
     Client->>Handler: EOF
-    Handler->>FS: GetFileHash (Verify SHA256)
-    FS-->>Handler: Hash Match
-    Handler->>FS: NotifyNewFileInDir(parentFID, name, user)
-    FS->>CB: sendInvalidate(event=2 DIR_NEW_FILE)
+    Handler->>FS: stagedUpload.commit()
+    FS-->>Handler: Renamed over the target, sizes updated
+    Handler->>FS: NotifyFileUpdated(parentFID, name, user)
+    FS->>CB: sendInvalidate(event=1 FILE_UPDATED)
     CB-->>Client: (Other active sessions invalidated)
     Handler-->>Client: Success Response
 ```
@@ -169,8 +171,9 @@ stateDiagram-v2
     state "Empty (No .dvfs_inodes_index.json)" as Empty
     state "Loaded (from disk)" as Loaded
     state "Modified (Memory updated)" as Modified
+    state "Appending (one line per change)" as Appending
     state "Saving (tmp file write)" as Saving
-    state "Saved (atomic rename)" as Saved
+    state "Saved" as Saved
 
     [*] --> Empty : New Install
     Empty --> Loaded : Startup / Load
@@ -180,7 +183,9 @@ stateDiagram-v2
     Loaded --> Modified : RenamePrefix (Move/Trash)
     Loaded --> Modified : Remove (Permanent Delete)
 
-    Modified --> Saving : Save() Called
+    Modified --> Appending : Save()
+    Appending --> Saved
+    Modified --> Saving : Save() at startup, after a failed append, or with more changes than files
     Saving --> Saved : os.Rename(tmp, index)
     Saved --> Loaded
 ```

@@ -255,24 +255,19 @@ func TestScrapPartialUploadOnQuotaExceeded(t *testing.T) {
 		t.Fatalf("file create failed: %+v", cResp2)
 	}
 
-	// Chunk 1 (offset 0): 512 KB -> Total = 9.5 MB <= 10 MB -> SUCCEEDS
-	if err := fs.WriteFile(rootFID, "stream_file.dat", 0, chunk512KB); err != nil {
-		t.Fatalf("chunk 1 write failed: %v", err)
+	// Totals: 9.5 MB, 10.0 MB, then 10.5 MB > 10 MB -> the third chunk fails with quota exceeded.
+	stream := &mockUploadServer{}
+	for offset := uint64(0); offset < 3*512*1024; offset += 512 * 1024 {
+		stream.requests = append(stream.requests, &pb.UploadFileRequest{
+			ParentFid: reg.UserRootFid, Name: "stream_file.dat", User: "alice", Offset: offset, Chunk: chunk512KB,
+		})
 	}
-
-	// Chunk 2 (offset 512KB): 512 KB -> Total = 10.0 MB <= 10 MB -> SUCCEEDS
-	if err := fs.WriteFile(rootFID, "stream_file.dat", 512*1024, chunk512KB); err != nil {
-		t.Fatalf("chunk 2 write failed: %v", err)
+	if err := handler.UploadFile(stream); err != nil {
+		t.Fatalf("UploadFile failed: %v", err)
 	}
-
-	// Chunk 3 (offset 1024KB): 512 KB -> Total = 10.5 MB > 10 MB -> FAILS with quota exceeded
-	chunk3Err := fs.WriteFile(rootFID, "stream_file.dat", 1024*1024, chunk512KB)
-	if chunk3Err == nil {
-		t.Fatalf("expected chunk 3 to fail when quota is reached")
+	if stream.response.Success || stream.idx != 3 {
+		t.Fatalf("expected chunk 3 to fail when quota is reached, got %+v after chunk %d", stream.response, stream.idx)
 	}
-
-	// When chunk write fails, handler scraps the incomplete file
-	handler.cleanupFailedUpload(rootFID, "stream_file.dat", "alice")
 
 	// Verify 1: The partially uploaded file is deleted from fs.inodes
 	rootInodeAfter, _ := fs.GetInode(rootFID)

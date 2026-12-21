@@ -1,12 +1,18 @@
 package client
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	fspb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func setupCacheHandlerTest(t *testing.T) (*CacheHandler, *Client, func()) {
@@ -89,8 +95,7 @@ func TestCacheHandlerReadFileMissThenHit(t *testing.T) {
 	defer cleanup()
 
 	// Without its callback the change below stays unannounced, so only a cache hit returns the old content.
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	muteCallbacks(c)
 
 	firstRead, err := h.ReadFile("notes.txt")
 	if err != nil {
@@ -242,7 +247,7 @@ func TestCacheHandlerUploadTrashRestoreDeleteFlow(t *testing.T) {
 		t.Fatalf("failed to create local upload file: %v", err)
 	}
 
-	if err := h.Upload(localPath); err != nil {
+	if err := h.Upload(localPath, filepath.Base(localPath)); err != nil {
 		t.Fatalf("Upload failed: %v", err)
 	}
 
@@ -293,5 +298,120 @@ func TestCacheHandlerClearCacheRemovesCachedFiles(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected cache directory to be empty after ClearCache, got=%d entries", len(entries))
+	}
+}
+
+func muteCallbacks(c *Client) {
+	_ = c.stopCallback()
+	c.stopCallback = nil
+}
+
+// cacheHandlerWithFlakyServer starts a server that refuses the data of files named failName and,
+// while *failListing is set, every folder listing.
+func cacheHandlerWithFlakyServer(t *testing.T, failName string, failListing *atomic.Bool) *CacheHandler {
+	t.Helper()
+	restoreWD := withTempWorkingDir(t)
+	t.Cleanup(restoreWD)
+	failData := grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, failNamedStream{ss, failName})
+	})
+	listing := grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if failListing != nil && failListing.Load() && strings.HasSuffix(info.FullMethod, "/ListDir") {
+			return nil, status.Error(codes.Unavailable, "listing failed")
+		}
+		return handler(ctx, req)
+	})
+	fsAddr, _, cleanupFS := startTestFileServerGRPC(t, "", failData, listing)
+	t.Cleanup(cleanupFS)
+	c := connectTestClient(t, "alice", "alice", fsAddr)
+	// Users get no notice of their own changes; without a session this test server would send them.
+	muteCallbacks(c)
+	h := NewCacheHandler(c, c.rootFID)
+	t.Cleanup(h.ClearCache)
+	return h
+}
+
+type failNamedStream struct {
+	grpc.ServerStream
+	name string
+}
+
+func (s failNamedStream) RecvMsg(m any) error {
+	if err := s.ServerStream.RecvMsg(m); err != nil {
+		return err
+	}
+	if req, ok := m.(*fspb.UploadFileRequest); ok && req.Name == s.name && len(req.Chunk) > 0 {
+		return status.Error(codes.Unavailable, "connection lost")
+	}
+	return nil
+}
+
+func writeLocalFolder(t *testing.T, files map[string]int) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "photos")
+	for name, size := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, size), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestCacheHandlerListsUploadedFolder(t *testing.T) {
+	files := map[string]int{"a.jpg": 5000, "c.jpg": 2000, filepath.Join("sub", "b.jpg"): 3000}
+	tests := []struct {
+		name     string
+		failName string
+		want     uint64
+	}{
+		{"complete", "", 10000},
+		{"cut off", "c.jpg", 5000}, // a.jpg arrives before c.jpg fails
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := cacheHandlerWithFlakyServer(t, tt.failName, nil)
+			err := h.Upload(writeLocalFolder(t, files), "photos")
+			if (err != nil) != (tt.failName != "") {
+				t.Fatalf("Upload returned %v", err)
+			}
+
+			listed, err := h.ListFiles()
+			if err != nil {
+				t.Fatalf("ListFiles failed: %v", err)
+			}
+			for _, f := range listed {
+				if f.Name == "photos" {
+					if f.Size != tt.want {
+						t.Fatalf("ls shows photos with %d bytes, the server holds %d", f.Size, tt.want)
+					}
+					return
+				}
+			}
+			t.Fatalf("ls does not show photos: %+v", listed)
+		})
+	}
+}
+
+func TestCacheHandlerUploadAfterFailedListing(t *testing.T) {
+	var failListing atomic.Bool
+	h := cacheHandlerWithFlakyServer(t, "", &failListing)
+	if err := h.Upload(writeLocalFolder(t, map[string]int{"a.jpg": 10}), "photos"); err != nil {
+		t.Fatalf("Upload failed: %v", err)
+	}
+
+	failListing.Store(true)
+	if err := h.ChangeDirectory("photos"); err != nil {
+		t.Fatalf("ChangeDirectory failed: %v", err)
+	}
+	local := filepath.Join(t.TempDir(), "b.jpg")
+	if err := os.WriteFile(local, []byte("jpeg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Upload(local, "b.jpg"); err != nil {
+		t.Fatalf("Upload failed: %v", err)
 	}
 }

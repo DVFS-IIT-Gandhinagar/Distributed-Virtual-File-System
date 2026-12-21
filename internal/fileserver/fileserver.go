@@ -2,8 +2,6 @@ package fileserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"log"
@@ -56,7 +54,7 @@ type sharedDirSnapshot struct {
 	users []string
 }
 
-const trashDirName = ".trash"
+const trashDirName = domain.TrashDirName
 const storageQuota uint64 = defaultStorageQuota // backwards-compatibility alias for tests
 const trashNavigationDeniedMsg = "access denied: use show_trash to view trash contents"
 
@@ -99,6 +97,10 @@ func NewFileServer(serverID, rootDir string, msAddr string) (*FileServer, error)
 	}
 	fs.inodeStore = inodeStore
 	fs.nextInodeID = inodeStore.NextInodeID()
+
+	if err := fs.resetStaging(); err != nil {
+		return nil, fmt.Errorf("failed to prepare upload staging: %w", err)
+	}
 
 	// Scan and load existing data using FileScanner
 	fileScanner := &FileScanner{rootDir: rootDir, serverID: serverID, fs: fs}
@@ -498,23 +500,6 @@ func (fs *FileServer) uniqueNameInDirLocked(dir *domain.Inode, desired string, i
 	return fmt.Sprintf("%s__%d", desired, inodeID)
 }
 
-func (fs *FileServer) isUnderTrashLocked(inode *domain.Inode, root_user string) bool {
-	trashInode, err := fs.getOrCreateTrashDirLocked(root_user)
-	if err != nil {
-		return false
-	}
-
-	for n := inode; n != nil; n = n.Parent {
-		if n.FID != nil && n.FID.String() == trashInode.FID.String() {
-			return true
-		}
-		if n.Parent == nil || (n.Parent.FID != nil && n.FID != nil && n.Parent.FID.String() == n.FID.String()) {
-			break
-		}
-	}
-	return false
-}
-
 func pathContainsTrashSegment(path string) bool {
 	parts := strings.Split(path, "/")
 	for _, part := range parts {
@@ -523,6 +508,12 @@ func pathContainsTrashSegment(path string) bool {
 		}
 	}
 	return false
+}
+
+// inOwnersTrashLocked reports whether inode is in the trash of the user whose folder it is in. That
+// is not the caller's trash when the folder is shared with them.
+func (fs *FileServer) inOwnersTrashLocked(inode *domain.Inode) bool {
+	return fs.isUnderRootTrashLocked(inode, rootOf(inode).FID)
 }
 
 func (fs *FileServer) isUnderRootTrashLocked(inode *domain.Inode, rootFID *domain.FID) bool {
@@ -908,37 +899,119 @@ func (fs *FileServer) checkStorageQuotaWithAdditional(username string, additiona
 	if !exists {
 		return fmt.Errorf("internal error: root inode not found for user %s", username)
 	}
-	quota := fs.getUserQuotaLocked(username)
-	if additionalBytes > quota || rootInode.Size > quota-additionalBytes {
-		freeSpace := uint64(0)
-		if quota > rootInode.Size {
-			freeSpace = quota - rootInode.Size
-		}
-		return fmt.Errorf("storage quota exceeded: user '%s' has %d bytes remaining, but requested %d bytes (quota: %d bytes)",
-			username, freeSpace, additionalBytes, quota)
+	if err := fs.checkQuotaLocked(rootInode, additionalBytes); err != nil {
+		return err
 	}
 
-	// Verify that physical disk has enough free space while preserving the 20 GiB safety buffer
 	if additionalBytes > 0 {
-		_, _, diskFree, _ := readDiskStats(fs.rootDir)
-		if diskFree > 0 {
-			if diskFree <= DiskSafetyBuffer || additionalBytes > (diskFree-DiskSafetyBuffer) {
-				usableFree := uint64(0)
-				if diskFree > DiskSafetyBuffer {
-					usableFree = diskFree - DiskSafetyBuffer
-				}
-				return fmt.Errorf("fileserver storage limit reached: cannot write %d bytes (usable free space: %d bytes, 20 GiB reserved for system safety)",
-					additionalBytes, usableFree)
-			}
-		}
+		return fs.checkDiskSpace(additionalBytes)
 	}
 
 	return nil
 }
 
+// checkRoomForUpload checks, before any data is sent, that name in an authorized folder may become
+// size bytes long. It takes the folder Authorize returned, because the quota error tells how much
+// room the folder's owner has left. Replacing a file is charged for the growth only, but the disk
+// holds both versions until the upload ends.
+func (fs *FileServer) checkRoomForUpload(authorized *domain.Inode, name string, size uint64) error {
+	fs.mu.RLock()
+	growth := size
+	if old, err := fs.GetChildInodeByName(authorized, name); err == nil && old.Type == domain.InodeTypeFile {
+		growth = size - min(size, old.Size)
+	}
+	err := fs.checkQuotaLocked(authorized, growth)
+	fs.mu.RUnlock()
+	if err != nil {
+		return err
+	}
+	return fs.checkDiskSpace(size)
+}
+
+// checkDiskSpace verifies that n more bytes leave the 20 GiB safety buffer free on the physical disk.
+func (fs *FileServer) checkDiskSpace(n uint64) error {
+	diskTotal, _, diskFree, _ := readDiskStats(fs.rootDir)
+	if diskTotal == 0 { // this OS gives no disk statistics; a full disk still reports its size
+		return nil
+	}
+	usableFree := uint64(0)
+	if diskFree > DiskSafetyBuffer {
+		usableFree = diskFree - DiskSafetyBuffer
+	}
+	if n > usableFree {
+		return fmt.Errorf("fileserver storage limit reached: cannot write %d bytes (usable free space: %d bytes, 20 GiB reserved for system safety)",
+			n, usableFree)
+	}
+	return nil
+}
+
+// checkQuotaLocked checks that inode may grow by growth bytes within the quota of the user whose folder it is in.
+// A user who is already over quota may not change files at all, not even shrink them, until space is freed.
+func (fs *FileServer) checkQuotaLocked(inode *domain.Inode, growth uint64) error {
+	root := rootOf(inode)
+	quota := fs.getUserQuotaLocked(root.Name)
+	if root.Size > quota {
+		return fmt.Errorf("storage quota exceeded: '%s' uses %d of %d bytes. Free up space first: delete files and run clear_trash",
+			root.Name, root.Size, quota)
+	}
+	if growth > quota-root.Size {
+		return fmt.Errorf("storage quota exceeded: %d more bytes are needed, but '%s' has %d of %d bytes left",
+			growth, root.Name, quota-root.Size, quota)
+	}
+	return nil
+}
+
+func rootOf(inode *domain.Inode) *domain.Inode {
+	for inode.Parent != nil && inode.Parent != inode {
+		inode = inode.Parent
+	}
+	return inode
+}
+
+// resizeLocked records a file's new size on it and on every folder above it.
+func resizeLocked(inode *domain.Inode, size uint64) {
+	old := inode.Size
+	inode.Size = size
+	for node := inode; node.Parent != nil && node.Parent != node; {
+		node = node.Parent
+		// Deleting from the trash can leave a folder's size too small; never wrap below zero.
+		node.Size = node.Size + size - min(old, node.Size+size)
+	}
+}
+
 // checkStorageQuota checks if the user has exceeded their storage quota.
 func (fs *FileServer) checkStorageQuota(username string) error {
 	return fs.checkStorageQuotaWithAdditional(username, 0)
+}
+
+func (fs *FileServer) childFileLocked(parentFID *domain.FID, name string) (*domain.Inode, error) {
+	parentInode, err := fs.GetInode(parentFID)
+	if err != nil {
+		return nil, fmt.Errorf("parent directory not found, %s", parentFID.String())
+	}
+	inode, err := fs.GetChildInodeByName(parentInode, name)
+	if err != nil {
+		return nil, fmt.Errorf("file not found, %s", name)
+	}
+	if inode.Type != domain.InodeTypeFile {
+		return nil, fmt.Errorf("not a file, %s", name)
+	}
+	return inode, nil
+}
+
+// openForDownload opens a file so that an upload can replace it meanwhile. The reader keeps the old version.
+func (fs *FileServer) openForDownload(parentFID *domain.FID, name string) (*os.File, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	inode, err := fs.childFileLocked(parentFID, name)
+	if err != nil {
+		return nil, err
+	}
+	relPath, err := filepath.Rel(fs.rootDir, inode.OSPath)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenInRoot(fs.rootDir, relPath) // os.Open would block the swap on Windows
 }
 
 // find the inode in parent's children (should be existing)
@@ -995,13 +1068,13 @@ func (fs *FileServer) collectSubtreeInodes(rootInode *domain.Inode) []*domain.In
 // Share another user the root dir only if current user is owner
 // This method now recursively updates ACLs for all inodes in the subtree
 func (fs *FileServer) Share(username string, share_with string, dirFID *domain.FID) error {
+	fs.mu.Lock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {
+		fs.mu.Unlock()
 		return err
 	}
-
-	fs.mu.Lock()
 
 	// Only directories can be shared
 	if dirInode.Type != domain.InodeTypeDirectory {
@@ -1122,13 +1195,13 @@ func (fs *FileServer) Share(username string, share_with string, dirFID *domain.F
 // Unshare removes a user from the shared list of the root dir
 // This method now recursively updates ACLs for all inodes in the subtree
 func (fs *FileServer) Unshare(username string, unshare_with string, dirFID *domain.FID) error {
+	fs.mu.Lock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {
+		fs.mu.Unlock()
 		return err
 	}
-
-	fs.mu.Lock()
 
 	// Sharing is allowed only if current user is the owner
 	if dirInode.ACL.Owner != username {
@@ -1241,6 +1314,8 @@ func (fs *FileServer) Unshare(username string, unshare_with string, dirFID *doma
 
 // Return path as pwd
 func (fs *FileServer) Path(dirFID *domain.FID) (string, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
 
 	dirInode, err := fs.GetInode(dirFID)
 	if err != nil {
@@ -1343,11 +1418,12 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	log.Printf("Creating %s with name %s under parent FID %s", fileType.String(), name, parentFID.String())
-	if name == "" || name == "." || name == ".." || strings.Contains(name, "/") || strings.Contains(name, "\\") || filepath.Clean(name) != name || filepath.IsAbs(name) || filepath.Base(name) != name {
-		return nil, fmt.Errorf("invalid filename: path separators and traversal components not allowed: %s", name)
+	if err := domain.CheckName(name); err != nil {
+		return nil, fmt.Errorf("cannot create %q: %w", name, err)
 	}
-	if name == trashDirName || name == inodeIndexFilename || name == quotaConfigFile || strings.HasPrefix(name, ".dvfs_") {
-		return nil, fmt.Errorf("reserved system filename cannot be created by user: %s", name)
+	// What this server's OS reads as a path, such as C:x on Windows.
+	if filepath.Clean(name) != name || filepath.IsAbs(name) || filepath.Base(name) != name {
+		return nil, fmt.Errorf("cannot create %q: this server reads it as a path", name)
 	}
 	// check if already exists in parent
 	parentInode, err := fs.GetInode(parentFID)
@@ -1360,11 +1436,14 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 	// if same name exists, return existing one's fid instead of error to make it idempotent
 	existingInode, err := fs.GetChildInodeByName(parentInode, name)
 	if err == nil {
+		if existingInode.Type != fileType {
+			return nil, fmt.Errorf("%s already exists as a %s", name, existingInode.Type)
+		}
+		existingInode.Placeholder = false // asked for twice, so a failed upload must not remove it
 		return existingInode.FID, nil
 	}
 
-	// Disallow creating inside trash.
-	if fs.isUnderTrashLocked(parentInode, root_user) {
+	if fs.inOwnersTrashLocked(parentInode) {
 		return nil, fmt.Errorf("cannot create files/directories inside trash")
 	}
 
@@ -1421,6 +1500,8 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 		ACL:    ACL,
 		Parent: parentInode,
 		Size:   0,
+
+		Placeholder: fileType == domain.InodeTypeFile,
 	}
 
 	if fileType == domain.InodeTypeDirectory {
@@ -1490,38 +1571,6 @@ func (fs *FileServer) ReadFile(parentFID *domain.FID, name string, offset, lengt
 	return buf[:n], nil
 }
 
-// GetFileHash computes and returns the hash of a file's contents.
-func (fs *FileServer) GetFileHash(parentFID *domain.FID, name string) (string, error) {
-	fs.mu.RLock()
-	defer fs.mu.RUnlock()
-
-	parentInode, err := fs.GetInode(parentFID)
-	if err != nil {
-		return "", fmt.Errorf("parent directory not found, %s", parentFID.String())
-	}
-
-	inode, err := fs.GetChildInodeByName(parentInode, name)
-	if err != nil {
-		return "", fmt.Errorf("file not found, %s", name)
-	}
-	if inode.Type != domain.InodeTypeFile {
-		return "", fmt.Errorf("not a file, %s", name)
-	}
-
-	f, err := os.Open(inode.OSPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to open file for hashing: %w", err)
-	}
-	defer f.Close()
-
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", fmt.Errorf("failed to hash file contents: %w", err)
-	}
-
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 // WriteFile writes given data to a file
 func (fs *FileServer) WriteFile(parentFID *domain.FID, name string, offset uint64, data []byte) error {
 	fs.mu.Lock()
@@ -1552,43 +1601,13 @@ func (fs *FileServer) WriteFile(parentFID *domain.FID, name string, offset uint6
 	if math.MaxUint64-offset < uint64(len(data)) {
 		return fmt.Errorf("write offset and data length overflow maximum addressable file size")
 	}
-	var newSize uint64
-	if offset+uint64(len(data)) > inode.Size {
-		newSize = offset + uint64(len(data))
-	} else {
-		newSize = inode.Size
+	end := offset + uint64(len(data))
+	growth := end - min(end, inode.Size)
+	if err := fs.checkQuotaLocked(inode, growth); err != nil {
+		return err
 	}
-
-	sizeDiff := int64(newSize) - int64(inode.Size)
-	if sizeDiff > 0 {
-		// Pre-flight quota check: find user's root inode and verify write will not exceed quota
-		root := inode
-		for root.Parent != nil && root.Parent != root {
-			root = root.Parent
-		}
-		diffUint := uint64(sizeDiff)
-		quota := fs.getUserQuotaLocked(root.Name)
-		if diffUint > quota || root.Size > quota-diffUint {
-			freeSpace := uint64(0)
-			if quota > root.Size {
-				freeSpace = quota - root.Size
-			}
-			return fmt.Errorf("storage quota exceeded: write of %d bytes exceeds available free space (%d bytes remaining of %d quota)",
-				len(data), freeSpace, quota)
-		}
-		if sizeDiff > 0 {
-			_, _, diskFree, _ := readDiskStats(fs.rootDir)
-			if diskFree > 0 {
-				if diskFree <= DiskSafetyBuffer || uint64(sizeDiff) > (diskFree-DiskSafetyBuffer) {
-					usableFree := uint64(0)
-					if diskFree > DiskSafetyBuffer {
-						usableFree = diskFree - DiskSafetyBuffer
-					}
-					return fmt.Errorf("fileserver storage limit reached: cannot write %d bytes (usable free space: %d bytes, 20 GiB reserved for system safety)",
-						sizeDiff, usableFree)
-				}
-			}
-		}
+	if err := fs.checkDiskSpace(growth); err != nil {
+		return err
 	}
 
 	_, err = f.WriteAt(data, int64(offset))
@@ -1596,17 +1615,8 @@ func (fs *FileServer) WriteFile(parentFID *domain.FID, name string, offset uint6
 		return fmt.Errorf("write failed: %w", err)
 	}
 
-	if sizeDiff != 0 {
-		node := inode
-		for {
-			node.Size += uint64(sizeDiff)
-			if node.Parent != nil && node.Parent != node {
-				node = node.Parent
-			} else {
-				break
-			}
-		}
-	}
+	resizeLocked(inode, max(end, inode.Size))
+	inode.Placeholder = false
 
 	return nil
 }

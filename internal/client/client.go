@@ -324,7 +324,6 @@ func (c *Client) Disconnect() {
 	if c == nil {
 		return
 	}
-	c.sessionToken = ""
 	if c.serverConn != nil && c.username != "" {
 		func() {
 			defer func() { _ = recover() }()
@@ -337,6 +336,7 @@ func (c *Client) Disconnect() {
 		}()
 		c.serverConn = nil
 	}
+	c.sessionToken = "" // only now: the server accepts UnregisterClient only with the session token
 	if c.grpcConn != nil {
 		_ = c.grpcConn.Close()
 		c.grpcConn = nil
@@ -504,36 +504,69 @@ func (c *Client) CreateFile(name string) (*FileInfo, error) {
 	}, nil
 }
 
-// Upload uploads a file or a directory recursively, returning the FID
+// Upload uploads a file or a directory recursively under its own name, returning the FID
 func (c *Client) Upload(localPath string) (*domain.FID, error) {
+	name, err := uploadName(localPath)
+	if err != nil {
+		return nil, err
+	}
+	return c.UploadAs(localPath, name)
+}
+
+func isCacheDir(path string) bool {
+	if filepath.Base(path) != filepath.Base(CacheDir) {
+		return false
+	}
+	dir, err1 := os.Stat(path)
+	cache, err2 := os.Stat(CacheDir)
+	return err1 == nil && err2 == nil && os.SameFile(dir, cache)
+}
+
+// uploadName returns the name a local file or folder is uploaded under. "." and ".." have no name
+// of their own, so the folder they stand for gives it, as when the folder is dragged into a drive.
+func uploadName(localPath string) (string, error) {
+	abs, err := filepath.Abs(localPath)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(abs) == abs {
+		return "", fmt.Errorf("cannot upload %s: the root of a drive has no name; cd into it and upload what is inside", localPath)
+	}
+	return filepath.Base(abs), nil
+}
+
+// UploadAs uploads a file or a directory recursively under the given name. A file that already has
+// the name is replaced, and an existing directory is merged with the uploaded one.
+func (c *Client) UploadAs(localPath, name string) (*domain.FID, error) {
+	if err := domain.CheckName(name); err != nil {
+		return nil, fmt.Errorf("cannot upload %s as %q: %w", localPath, name, err)
+	}
 	info, err := os.Stat(localPath)
 	if err != nil {
 		return nil, err
 	}
 
 	if !info.IsDir() { // file, will be handled by uploadFileInternal
-		return c.uploadFileInternal(localPath, c.currentFID)
+		return c.uploadFileInternal(localPath, name, c.currentFID)
 	}
 
 	// It's a directory
-	return c.uploadRecursive(localPath, c.currentFID)
+	return c.uploadRecursive(localPath, name, c.currentFID)
 }
 
-func (c *Client) uploadRecursive(localPath string, parentFID *domain.FID) (*domain.FID, error) {
-	baseName := filepath.Base(localPath)
-
+func (c *Client) uploadRecursive(localPath, name string, parentFID *domain.FID) (*domain.FID, error) {
 	// 1. Create directory on server
 	resp, err := c.serverConn.CreateFile(context.Background(), &pb.CreateFileRequest{
-		Name:     baseName,
+		Name:     name,
 		RootUser: c.root_user,
 		Fid:      parentFID.ToProto(),
 		Type:     pb.InodeType_DIRECTORY,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create directory %s: %w", baseName, err)
+		return nil, fmt.Errorf("failed to create directory %s: %w", localPath, err)
 	}
 	if !resp.Success {
-		return nil, fmt.Errorf("server error creating directory %s: %s", baseName, resp.Error)
+		return nil, fmt.Errorf("server error creating directory %s: %s", localPath, resp.Error)
 	}
 
 	dirFID := domain.FIDFromProto(resp.Fid)
@@ -546,22 +579,39 @@ func (c *Client) uploadRecursive(localPath string, parentFID *domain.FID) (*doma
 
 	for _, entry := range entries {
 		fullPath := filepath.Join(localPath, entry.Name())
-		if entry.IsDir() {
-			if _, err := c.uploadRecursive(fullPath, dirFID); err != nil {
-				return nil, err
+		if err := domain.CheckName(entry.Name()); err != nil {
+			// The user can rename it locally. Renaming it here could clash with another file.
+			c.Notify("Skipped %s: %v\n", fullPath, err)
+			continue
+		}
+		upload := c.uploadFileInternal
+		switch {
+		case entry.IsDir() && isCacheDir(fullPath):
+			// "upload ." in the folder the client started in would copy downloads back, among
+			// them files others shared with the user.
+			c.Notify("Skipped %s: it is this client's download cache\n", fullPath)
+			continue
+		case entry.IsDir():
+			upload = c.uploadRecursive
+		case !entry.Type().IsRegular():
+			// Links are skipped, as OneDrive, Google Drive, Nextcloud, rclone and AzCopy skip them.
+			// Following one can copy a folder twice, as venv's lib64 does, loop, or reach outside it.
+			c.Notify("Skipped %s: links and special files are not uploaded\n", fullPath)
+			continue
+		}
+		if _, err := upload(fullPath, entry.Name(), dirFID); err != nil {
+			if entry.IsDir() {
+				return nil, err // it names the file that failed
 			}
-		} else {
-			if _, err := c.uploadFileInternal(fullPath, dirFID); err != nil {
-				return nil, err
-			}
+			return nil, fmt.Errorf("%s: %w", fullPath, err)
 		}
 	}
 
 	return dirFID, nil
 }
 
-// uploadFileInternal uploads a single file to a specific parent directory and returns the new file's FID. The file will be saved with the same name as the local file.
-func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain.FID, error) {
+// uploadFileInternal uploads a single file to a specific parent directory under the given name and returns the new file's FID.
+func (c *Client) uploadFileInternal(path, name string, parentFID *domain.FID) (*domain.FID, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -572,8 +622,6 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 	if err != nil {
 		return nil, err
 	}
-
-	name := filepath.Base(path)
 
 	resp, err := c.serverConn.CreateFile(context.Background(), &pb.CreateFileRequest{
 		Name:     name,
@@ -591,37 +639,43 @@ func (c *Client) uploadFileInternal(path string, parentFID *domain.FID) (*domain
 		return nil, fmt.Errorf("server error %s", resp.Error)
 	}
 
-	stream, err := c.serverConn.UploadFile(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // if reading the local file fails, the server must not keep waiting for the rest
+	stream, err := c.serverConn.UploadFile(ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	send := func(offset uint64, chunk []byte) error {
+		return stream.Send(&pb.UploadFileRequest{
+			Chunk:     chunk,
+			Offset:    offset,
+			Name:      name,
+			User:      c.username,
+			ParentFid: parentFID.ToProto(),
+		})
+	}
+
+	// The first message carries no data, so it arrives at once and tells the server which file this
+	// is. Without it, a connection that breaks during the first chunk, which for most files is the
+	// whole file, leaves the server unable to remove the empty file CreateFile made.
+	err = send(0, nil)
 	buf := make([]byte, chunkSize)
 	offset := uint64(0)
-
-	for {
-		n, err := file.Read(buf)
+	for err == nil {
+		var n int
+		n, err = file.Read(buf)
 		if n > 0 {
-			req := &pb.UploadFileRequest{
-				Chunk:     buf[:n],
-				Offset:    offset,
-				Name:      name,
-				User:      c.username,
-				ParentFid: parentFID.ToProto(),
-			}
-
-			if err := stream.Send(req); err != nil {
-				return nil, err
+			if sendErr := send(offset, buf[:n]); sendErr != nil {
+				err = sendErr
+				break
 			}
 			offset += uint64(n)
 		}
-
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
+	}
+	// io.EOF from Send means the server ended the upload, and CloseAndRecv says why.
+	if err != io.EOF {
+		return nil, err
 	}
 
 	res, err := stream.CloseAndRecv()

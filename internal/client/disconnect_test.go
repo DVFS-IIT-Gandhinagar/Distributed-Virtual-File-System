@@ -1,10 +1,17 @@
 package client
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
 	pb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
+	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/fileserver"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -115,4 +122,40 @@ func TestClientDisconnect_FullGRPCTeardown(t *testing.T) {
 
 	// Double disconnect should be safe
 	c.Disconnect()
+}
+
+// With Google sign-in, the server accepts only the session token after RegisterClient, so the
+// client must still hold it when it says goodbye.
+func TestClientDisconnect_EndsTheSession(t *testing.T) {
+	var fs *fileserver.FileServer
+	requireSession := grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if strings.HasSuffix(info.FullMethod, "/UnregisterClient") {
+			md, _ := metadata.FromIncomingContext(ctx)
+			token := ""
+			if auth := md.Get("authorization"); len(auth) > 0 {
+				token = strings.TrimPrefix(auth[0], "Bearer ")
+			}
+			if _, err := fs.SessionStore().ValidateSession(token, ""); err != nil {
+				return nil, status.Error(codes.Unauthenticated, err.Error())
+			}
+		}
+		return handler(ctx, req)
+	})
+	fsAddr, fs, cleanupFS := startTestFileServerGRPC(t, "", requireSession)
+	defer cleanupFS()
+
+	c := NewClient("alice", WithInsecure(), WithAuthToken("google-id-token"))
+	c.SetRootUser("alice")
+	c.SetRootPath("alice", "alice")
+	if _, err := c.Connect(fsAddr); err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	if fs.SessionStore().ActiveCount() != 1 {
+		t.Fatalf("expected 1 session after Connect, got %d", fs.SessionStore().ActiveCount())
+	}
+
+	c.Disconnect()
+	if n := fs.SessionStore().ActiveCount(); n != 0 {
+		t.Fatalf("Disconnect left %d session(s) on the server", n)
+	}
 }

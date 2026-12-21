@@ -1,9 +1,11 @@
 package fileserver
 
 import (
+	"os"
 	"testing"
 
 	"github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/internal/domain"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFileserverRestartInodeStability(t *testing.T) {
@@ -102,5 +104,26 @@ func TestFileserverRestartInodeStability(t *testing.T) {
 	}
 	if notesInode2.FID.String() != aliceFileStr1 {
 		t.Fatalf("notes.txt FID changed after restart: got %s, want %s", notesInode2.FID.String(), aliceFileStr1)
+	}
+}
+
+// After a power cut the index on disk can be some seconds behind what clients were told.
+func TestFileserverRestart_IndexBehindNeverReusesFIDs(t *testing.T) {
+	fs, _, root := newUploadTest(t)
+	require.NoError(t, fs.inodeStore.Save())
+	behind, err := os.ReadFile(fs.inodeStore.indexPath)
+	require.NoError(t, err)
+
+	private, err := fs.CreateFile(root, "private", alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+	_, err = fs.CreateFile(root, "assignments", alice, domain.InodeTypeDirectory)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(fs.inodeStore.indexPath, behind, 0644))
+
+	restarted, err := NewFileServer("fs-test", fs.rootDir, "")
+	require.NoError(t, err)
+	// A client that was in private/ still uses the old FID. An error is fine, another folder is not.
+	if inode, err := restarted.GetInode(private); err == nil {
+		require.Equal(t, "private", inode.Name)
 	}
 }

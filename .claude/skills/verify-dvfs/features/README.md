@@ -36,6 +36,6 @@ Each file has an H1, one paragraph, then four H2s in this order: `Sub-features`,
 ## Unmapped
 
 - Admin console (`cmd/admin`, HTTP and a React UI whose build output is not in git).
-- Storage quotas, which are set from the admin console.
+- Setting storage quotas from the admin console. `drive quota` writes the config file instead.
 - Direct fileserver connection (`client -meta=false`) and Gist discovery (`-use_gist`).
 - Uploading or downloading whole folders, and `delete -r` / `delete -t`.

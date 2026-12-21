@@ -623,6 +623,101 @@ def j_files(p):
         p.check("state survives a new session", "big.bin" in ls and "note.txt" not in ls, ls)
 
 
+def j_reupload(p):
+    def fetch(url=f"http://127.0.0.1:{p.run['metrics_port']}/metrics"):
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return json.load(r)
+
+    with p.client("alice") as a:
+        a.open(a.login())
+        note = a.cwd / "note.txt"
+        for text in ("long first version", "short"):
+            note.write_text(text)
+            a.run("upload note.txt --replace", r"uploaded successfully")
+        p.check("a shorter version replaces the longer one", p.on_disk(a, "note.txt").read_bytes() == b"short",
+                p.on_disk(a, "note.txt").read_bytes())
+        (a.cwd / "thesis.bin").write_bytes(b"the only copy")
+        a.run("upload thesis.bin", r"uploaded successfully")
+        with open(a.cwd / "thesis.bin", "wb") as f:
+            f.truncate(2**30)  # sparse here, long enough on the wire to be cut off
+        before = fetch()["bytes_written_total"]
+        a.pty.write("upload thesis.bin --replace\r")
+        wait_for("the server to store part of the new version",
+                 lambda: fetch()["bytes_written_total"] > before, every=0.02)
+        failed = fetch()["failed_writes_total"]
+        a.pty.kill()
+    wait_for("the server to notice the lost client", lambda: fetch()["failed_writes_total"] > failed, 30)
+    kept = p.on_disk(a, "thesis.bin")
+    p.check("an interrupted re-upload keeps the original", kept.exists() and kept.read_bytes() == b"the only copy",
+            f"exists={kept.exists()}")
+    with p.client("alice") as a:
+        a.open(a.login())
+        ls = a.run("ls")
+        p.check("the original is still listed, and nothing else", re.search(r"thesis\.bin\s+file\s+13\b", ls)
+                and len(re.findall(r"\sfile\s", ls)) == 2, ls)
+        p.check("no partial data is left on disk",
+                sum(f.stat().st_size for f in p.on_disk(a, "").rglob("*") if f.name != ".acl") == len("short") + 13,
+                [str(f) for f in p.on_disk(a, "").rglob("*")])
+
+
+def j_empty_upload(p):
+    with p.client("alice") as a:
+        a.open(a.login())
+        pid = p.run["procs"]["fileserver"]["pid"]
+        (a.cwd / "zero.txt").write_text("")
+        p.check("an empty file uploads", "uploaded successfully" in (out := a.run("upload zero.txt")), out)
+        p.check("the fileserver is still running", alive(p.run["procs"]["fileserver"]), f"pid {pid}")
+        p.check("it is stored with no bytes", p.on_disk(a, "zero.txt").stat().st_size == 0)
+        (a.cwd / "zero.txt").write_text("now with text")
+        a.run("upload zero.txt --replace", r"uploaded successfully")
+        (a.cwd / "zero.txt").write_text("")
+        a.run("upload zero.txt --replace", r"uploaded successfully")
+        p.check("an empty version replaces a longer one", p.on_disk(a, "zero.txt").stat().st_size == 0)
+
+
+def j_name_taken(p):
+    with p.client("bob") as b, p.client("alice") as a:
+        b_roots = b.login()
+        a.open(a.login())
+        a.run("mkdir team", r"created successfully")
+        a.run("cd team")
+        a.run(f"sharewith {b.user}", r"shared successfully")
+        b.open(b_roots)
+        b.open(b.leave_root(), "team", a.user)
+        (a.cwd / "plan.txt").write_text("version one")
+        (b.cwd / "plan.txt").write_text("from bob")
+        a.run("upload plan.txt", r"'plan.txt' uploaded successfully")
+
+        def answer(client, key, done, meanwhile=lambda: None):
+            client.pos = client.pty.row()
+            client.pty.write("upload plan.txt\r")
+            asked = client.expect(r"^Choose r, k or c:")
+            meanwhile()
+            client.pty.write(key)
+            client.expect(done + r"[\s\S]*?^dvfs>")
+            return asked
+
+        stored = lambda: {f.name: f.read_text() for f in p.on_disk(a, "team").glob("*.txt")}
+        asked = answer(b, "c\r", r"Upload cancelled")
+        p.check("the question names the file and its size", "'plan.txt' (11 bytes) already exists here" in asked, asked)
+        p.check("cancel changes nothing", stored() == {"plan.txt": "version one"}, stored())
+        answer(b, "\x03", r"Upload cancelled")
+        p.check("Ctrl+C at the question cancels, and the shell goes on", "plan.txt" in b.run("ls"))
+        answer(b, "k\r", r"uploaded successfully as 'plan\(1\)\.txt'")
+        p.check("keep both stores the new file beside the old one",
+                stored() == {"plan.txt": "version one", "plan(1).txt": "from bob"}, stored())
+        p.check("the new name can be used in the shell", "from bob" in b.run("read plan(1).txt", r"Contents of"))
+        a.expect(r"\[NOTIFY\] File updated[^\n]*")
+        (a.cwd / "other.txt").write_text("other")
+        answer(b, "r\r", r"'plan\.txt' uploaded successfully",
+               meanwhile=lambda: (a.run("upload other.txt", r"uploaded successfully"), b.expect(r"\[NOTIFY\][^\n]*")))
+        p.check("replace stores the new version, also after a notice arrived at the question",
+                stored()["plan.txt"] == "from bob", stored())
+        before = stored()
+        out = b.run("upload plan.txt --keep-both", r"as 'plan\(2\)\.txt'")
+        p.check("a flag answers the question", "Choose" not in out and len(stored()) == len(before) + 1, out)
+
+
 def j_sharing(p):
     with p.client("bob") as b, p.client("alice") as a:
         b_roots = b.login()  # a grantee must have logged in once
@@ -687,7 +782,7 @@ def j_invalidation(p):
         p.check("grantee is told about a new file", b.expect(r"\[NOTIFY\] New file uploaded[^\n]*"))
         p.check("ls shows the new file without a refresh", "new.txt" in b.run("ls", r"Name\s+Type\s+Size"))
         (a.cwd / "v.txt").write_text("version two")
-        up2 = a.run("upload v.txt")
+        up2 = a.run("upload v.txt --replace")
         p.check("owner can upload over an existing file", "uploaded successfully" in up2, up2)
         p.check("grantee is told about the update", b.expect(r"\[NOTIFY\] File updated[^\n]*"))
         got = b.run("read v.txt", r"Contents of")
@@ -702,7 +797,7 @@ def j_invalidation(p):
         p.check("grantee is told about a restored folder", b.expect(r"\[NOTIFY\] New file uploaded or folder[^\n]*"))
         b.run("cd box")
         (a.cwd / "v.txt").write_text("version tre")
-        a.run("upload v.txt", r"uploaded successfully")
+        a.run("upload v.txt --replace", r"uploaded successfully")
         b.run("cd ..")
         got = b.run("read v.txt", r"Contents of")
         p.check("a change made while away is read after cd ..", "version tre" in got, got)
@@ -713,6 +808,50 @@ def j_invalidation(p):
         p.check("ls shows the late file", "late.txt" in b.run("ls"))
         # By now bob has been told about both uploads, so alice's own notice would have arrived too.
         p.check("the uploader is not told about their own uploads", "[NOTIFY]" not in a.pty.text(), a.pty.text())
+
+
+def j_quota(p):
+    mb = 2**20
+
+    def restart_with_quota(user, size):  # the admin console is not driven; this is the file it makes the fileserver write
+        stop_proc(p.run, "fileserver")
+        (p.data / "quota_config.json").write_text(json.dumps({user: size}))
+        start_proc(p.run, "fileserver")
+        wait_for("the fileserver to listen", lambda: port_open(p.run["fs_port"]))
+
+    with p.client("alice") as a:
+        a.login()
+    restart_with_quota(a.user, 10 * mb)
+
+    def put(client, name, size, fill):
+        (client.cwd / name).parent.mkdir(exist_ok=True)
+        (client.cwd / name).write_bytes(fill * size)
+        out = client.run(f"upload {name.split('/')[0]} --replace", timeout=40)
+        return out.replace("\n", "")  # long errors wrap at the edge of the terminal
+
+    with p.client("alice") as a:
+        a.open(a.login())
+        stored = lambda name: p.on_disk(a, name).read_bytes()
+        put(a, "big.bin", 6 * mb, b"1")
+        out = put(a, "big.bin", 8 * mb, b"2")
+        p.check("replacing is charged for the growth only", stored("big.bin") == b"2" * 8 * mb, out)
+        out = put(a, "big.bin", 11 * mb, b"3")
+        p.check("a version over the quota is refused and the old one kept",
+                "quota exceeded" in out and stored("big.bin") == b"2" * 8 * mb, out)
+        put(a, "docs/a.txt", mb, b"1")
+    restart_with_quota(a.user, 5 * mb)
+    with p.client("alice") as a:
+        a.open(a.login())
+        for what, name in (("file", "big.bin"), ("folder", "docs/a.txt")):
+            out = put(a, name, 10, b"4")
+            p.check(f"over quota, a smaller {what} is refused with a way out", "clear_trash" in out, out)
+        p.check("over quota, downloads still work", "downloaded successfully" in (out := a.run("download big.bin")), out)
+        a.run("trash big.bin", r"Moved 'big.bin' to trash")
+        out = put(a, "docs/a.txt", 10, b"4")
+        p.check("the trash still counts", "clear_trash" in out, out)
+        a.run("clear_trash", r"Permanently deleted 1 ")
+        out = put(a, "docs/a.txt", 10, b"4")
+        p.check("after emptying the trash, uploads work again", stored("docs/a.txt") == b"4" * 10, out)
 
 
 def j_restart(p):
@@ -751,10 +890,11 @@ def j_restart(p):
 
 
 JOURNEYS = {
-    "login-roots": j_login_roots, "files": j_files, "sharing": j_sharing, "trash": j_trash,
-    "invalidation": j_invalidation, "restart": j_restart,
+    "login-roots": j_login_roots, "files": j_files, "reupload": j_reupload,
+    "empty-upload": j_empty_upload, "name-taken": j_name_taken, "sharing": j_sharing, "trash": j_trash,
+    "invalidation": j_invalidation, "quota": j_quota, "restart": j_restart,
 }
-EXCLUSIVE = {"restart"}  # interrupts every other client
+EXCLUSIVE = {"restart", "quota", "reupload"}  # two restart servers, one reads server-wide counters
 
 
 def run_journey(run, name):

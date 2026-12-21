@@ -220,7 +220,7 @@ graph TD
 - **Authoritative Enforcement**: When a client requests any file operation, the FileServer validates the requesting user against the target inode's ACL before executing physical disk I/O. The MetaServer never participates in access control.
 - **Lock Discipline**: All FileServer operations lock `fs.mu` (`sync.RWMutex`). Any outgoing network RPCs (such as `RootShare` or `RootUnshare` to the MetaServer) are executed **strictly after unlocking** `fs.mu` to eliminate distributed deadlocks.
 - **Durable Cluster Metadata**: MetaServer routing state (fileservers, users, shares) lives in MongoDB. The in-memory maps remain the read path; every mutation is a targeted single-document write issued *after* `ms.mu` is released.
-- **Atomic Persistence**: Remaining on-disk state (`.acl`, `quota_config.json`, `fileserver_shares.json`, `.dvfs_inodes_index.json`, `command_history.json`, `admin_alerts.json`) writes to a temporary file (`.tmp`) followed by an atomic `os.Rename`. This prevents corruption in the event of an ungraceful shutdown.
+- **Atomic Persistence**: Remaining on-disk state (`.acl`, `quota_config.json`, `fileserver_shares.json`, `.dvfs_inodes_index.json`, `command_history.json`, `admin_alerts.json`) writes to a temporary file (`.tmp`) followed by an atomic `os.Rename`. This prevents corruption in the event of an ungraceful shutdown. `.dvfs_inodes_index.json` is written this way only now and then; in between, each change is appended to it as one line.
 
 ### 1.6 Core Operation Workflows
 
@@ -255,17 +255,17 @@ sequenceDiagram
     participant FS as FileServer
 
     User->>CL: upload dataset.csv
-    CL->>FS: Pre-flight check / checkStorageQuotaWithAdditional
+    CL->>FS: CreateFile with the file size / checkRoomForUpload
     loop For each 4 MB chunk
         CL->>FS: UploadFile stream chunk [4 MB raw bytes]
-        FS->>FS: Write chunk to disk & AddBytesWritten(len)
-        alt Quota exceeded mid-stream
-            FS->>FS: cleanupFailedUpload(parentFID, name) -> DeleteFile & rollback size
-            FS-->>CL: Stream error: storage quota exceeded
+        FS->>FS: Append chunk to .dvfs_uploads/<random> & AddBytesWritten(len)
+        alt Quota exceeded or connection lost
+            FS->>FS: Drop the staged file. The file being replaced is untouched
+            FS-->>CL: UploadFileResponse{success: false, error}
         end
     end
     CL->>FS: Close stream (EOF)
-    FS->>FS: Verify content hash against pre-upload state
+    FS->>FS: Sync to disk if this replaces content, recheck quota, rename staged file over the target, update sizes
     FS-->>CL: UploadFileResponse{success: true}
     FS--)Other Clients: Push Invalidate (callbackEventFileUpdated)
 ```
@@ -389,7 +389,8 @@ The following table documents the core architectural trade-offs and rationale:
 | **Persistence Atomicity** | Write-to-temp (`.tmp`) followed by atomic `os.Rename` | Prevents corrupted, half-written JSON files if power is lost during disk writes. |
 | **Zero-Trust TLS** | Mutual TLS 1.3 with offline Root CA ceremony | Node leaf certificates use DNS SANs (`dvfs1`..`dvfs9`) and dynamic SNI routing, decoupling encryption from dynamic DHCP IPs. |
 | **Client Path Resolution** | Local CNode tree navigation for `pwd` and `cd` | Eliminates network round trips during routine directory navigation; server confirms directory validity on access. |
-| **Storage Quota & Scrapping** | Dynamic per-user quotas with mid-stream scrapping | Pre-flight checks prevent over-quota creations. Mid-stream overflow automatically scraps partial bytes via `cleanupFailedUpload` and decrements directory size. |
+| **Atomic Uploads** | Chunks are staged in `.dvfs_uploads` and renamed into place when the stream ends | A file is always either the old or the new version, never a mix. A failed upload keeps the original, and running downloads finish with the version they started. Only replacements are synced to disk before the swap: a power cut can lose a new file uploaded seconds before, but never both versions of an old one. |
+| **Storage Quota & Scrapping** | Dynamic per-user quotas with mid-stream scrapping | Pre-flight checks prevent over-quota creations. Mid-stream overflow drops the staged bytes, which never count towards directory sizes. |
 | **Physical Host Disk Safety** | Enforced 20 GiB reserve floor (`DiskSafetyBuffer`) | Authoritatively blocks chunk writes if physical free space on host drops $\le 20\text{ GiB}$, preventing host OS lockups and journaling failure regardless of user logical quotas. |
 | **Remote SSH Orchestration** | Key-based SSH dispatch with scoped sudoers | Admin Console dispatches remote lifecycle and maintenance commands (`systemctl`, `journalctl`, `reboot`) over SSH tunnels without requiring root passwords or cluster-wide daemon daemons. |
 | **Shell Tab Completion** | CobraCompleter queries local CNode children | Provides instant, responsive shell tab completion without issuing network requests. |
@@ -424,7 +425,7 @@ DVFS defines three Protocol Buffer service interfaces in `api/`: `FileServer` (`
 | `Lookup` | Unary | `LookupRequest` | `LookupResponse` | Resolves child entry name within parent FID to target FID. |
 | `Path` | Unary | `PathRequest` | `PathResponse` | Reconstructs relative path string for display prompt. Protected by PEP `PermRead`. |
 | `ChangeDir` | Unary | `ChangeDirRequest` | `ChangeDirResponse` | Validates target navigation directory and returns new active FID. Protected by PEP `PermRead`. |
-| `UploadFile` | Client Streaming | `stream UploadFileRequest` | `UploadFileResponse` | Streams 4 MB chunks to disk; verifies pre/post hashes; scraps partial writes on quota failure. Protected by PEP `PermWrite`. |
+| `UploadFile` | Client Streaming | `stream UploadFileRequest` | `UploadFileResponse` | Stages 4 MB chunks and swaps the file into place when the stream ends; a failed upload leaves the original as it was. An empty file is sent as one message with an empty chunk. Protected by PEP `PermWrite`. |
 | `DownloadFile` | Server Streaming | `DownloadFileRequest` | `stream DownloadFileResponse` | Streams 4 MB chunks to client for whole-file local caching. Protected by PEP `PermRead`. |
 | `Share` | Unary | `ShareRequest` | `ShareResponse` | DFS propagates read/write access across directory subtree and persists `.acl` files. Protected by PEP `PermWrite` (owner only). |
 | `Unshare` | Unary | `UnshareRequest` | `UnshareResponse` | Revokes shared access across directory subtree. Protected by PEP `PermWrite` (owner only). |

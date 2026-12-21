@@ -80,14 +80,15 @@ if additional > remaining {
 }
 ```
 
-### 2.4 Mid-Stream Quota Scrapping & Size Rollback
-While `checkStorageQuotaWithAdditional` verifies available headroom prior to upload initialization, chunked streaming uploads (`UploadFile`) can encounter quota exhaustion mid-transfer (e.g. if concurrent writes occur or if actual chunk data exceeds pre-flight estimations).
+### 2.4 Mid-Stream Quota Scrapping
+While `checkRoomForUpload` verifies available headroom prior to upload initialization, chunked streaming uploads (`UploadFile`) can encounter quota exhaustion mid-transfer (e.g. if concurrent writes occur or if actual chunk data exceeds pre-flight estimations).
 
 When a write mid-stream breaches quota:
-1. The server aborts the streaming RPC with a quota exceeded error.
-2. `h.cleanupFailedUpload(parentFID, name, uploadUser)` is immediately invoked in `internal/fileserver/handler.go`.
-3. The partially written file is unlinked and deleted from physical storage via `DeleteFile`.
-4. The user's root and parent directory sizes are decremented back to their pre-transfer values, preventing orphan bytes or corrupted partial files from consuming quota headroom.
+1. The staged data in `<data>/.dvfs_uploads` is deleted. It never counted towards the user's root or parent directory sizes, so there is nothing to roll back.
+2. A file that was being replaced stays as it was. A new file is removed again.
+3. The server ends the streaming RPC with a quota exceeded error.
+
+Replacing a file is charged for the growth only, both before the upload (`checkRoomForUpload`) and during it. A user who is already over quota, for example after an admin lowered it, can still read, download and delete, but cannot upload or change anything until space is freed. The trash counts towards the quota, so it has to be emptied too. The disk holds both versions until the upload ends, so the 20 GiB reserve is checked against the full size of the new version.
 
 ### 2.5 Quota Threshold Alerts
 The Admin Console monitors per-user storage percentages against quotas:

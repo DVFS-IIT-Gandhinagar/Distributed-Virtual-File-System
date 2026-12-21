@@ -90,24 +90,26 @@ func (s *Store) CreateSession(
 		}
 	}
 
-	// 2. Per-User Limit Enforcement (FIFO Eviction of Oldest Session)
-	userHashes := s.userSessions[username]
-	if len(userHashes) >= s.perUserLimit {
-		oldestHash := userHashes[0]
-		if oldSess, ok := s.sessions[oldestHash]; ok {
+	// 2. Per-User Limit Enforcement. The longest idle session goes, not the oldest: a window closed
+	// without exit keeps its session until it expires, and the oldest one may still be in use.
+	if len(s.userSessions[username]) >= s.perUserLimit {
+		idlest := s.idlestSessionLocked(username)
+		if oldSess, ok := s.sessions[idlest]; ok {
 			delete(s.clientIndex, oldSess.ClientID)
 		}
-		delete(s.sessions, oldestHash)
-		s.userSessions[username] = userHashes[1:]
-		if len(oldestHash) >= 8 {
-			log.Printf("[SESSION] Evicted oldest session %s for user %s (cap=%d reached)", oldestHash[:8], username, s.perUserLimit)
+		delete(s.sessions, idlest)
+		s.removeFromUserSliceLocked(username, idlest)
+		if len(idlest) >= 8 {
+			log.Printf("[SESSION] Evicted longest idle session %s for user %s (cap=%d reached)", idlest[:8], username, s.perUserLimit)
 		}
 	}
 
-	// Remove previous session for same clientID if any
+	// Remove previous session for same clientID if any. It may belong to another user.
 	if prevHash, exists := s.clientIndex[clientID]; exists {
+		if prev, ok := s.sessions[prevHash]; ok {
+			s.removeFromUserSliceLocked(prev.Username, prevHash)
+		}
 		delete(s.sessions, prevHash)
-		s.removeFromUserSliceLocked(username, prevHash)
 	}
 
 	sess := &Session{
@@ -294,6 +296,17 @@ func (s *Store) purgeExpiredLocked(now time.Time) {
 	if len(expiredHashes) > 0 {
 		log.Printf("[SESSION SWEEPER] Cleaned %d expired sessions; %d active remaining", len(expiredHashes), len(s.sessions))
 	}
+}
+
+func (s *Store) idlestSessionLocked(username string) string {
+	var idlest string
+	var idleSince time.Time
+	for _, hash := range s.userSessions[username] {
+		if sess, ok := s.sessions[hash]; ok && (idlest == "" || sess.LastSeenAt.Before(idleSince)) {
+			idlest, idleSince = hash, sess.LastSeenAt
+		}
+	}
+	return idlest
 }
 
 func (s *Store) removeFromUserSliceLocked(username, hashID string) {

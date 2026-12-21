@@ -158,6 +158,54 @@ func TestSessionStore_PerUserLimitAndEviction(t *testing.T) {
 	}
 }
 
+func TestSessionStore_EvictsTheLongestIdleSession(t *testing.T) {
+	store := NewStore(10*time.Minute, 1*time.Second)
+	defer store.Close()
+
+	user := "dave@gmail.com"
+	tokens := make([]string, 6)
+	for i := range tokens {
+		tokens[i], _ = GenerateSST()
+		if i == len(tokens)-1 {
+			break // the cap is reached; this one is created below
+		}
+		_, err := store.CreateSession(tokens[i], user, "", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatalf("CreateSession %d failed: %v", i, err)
+		}
+		// The first window is uploading; the others were closed one minute apart.
+		store.sessions[HashSST(tokens[i])].LastSeenAt = time.Now().Add(time.Duration(i-5) * time.Minute)
+	}
+	store.sessions[HashSST(tokens[0])].LastSeenAt = time.Now()
+
+	if _, err := store.CreateSession(tokens[5], user, "", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession 5 failed: %v", err)
+	}
+	if _, err := store.ValidateSession(tokens[0], "127.0.0.1:3333"); err != nil {
+		t.Fatalf("the session in use was evicted: %v", err)
+	}
+	if _, err := store.ValidateSession(tokens[1], "127.0.0.1:3333"); err != ErrSessionNotFound {
+		t.Fatalf("the longest idle session should be evicted, got: %v", err)
+	}
+}
+
+func TestSessionStore_ClientSwitchingUsersFreesTheSession(t *testing.T) {
+	store := NewStore(10*time.Minute, 1*time.Second)
+	defer store.Close()
+
+	first, _ := GenerateSST()
+	if _, err := store.CreateSession(first, "alice@gmail.com", "shared-pc", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession for alice failed: %v", err)
+	}
+	second, _ := GenerateSST()
+	if _, err := store.CreateSession(second, "bob@gmail.com", "shared-pc", "127.0.0.1:3333", "", "fid-1", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession for bob failed: %v", err)
+	}
+	if hashes := store.userSessions["alice@gmail.com"]; len(hashes) != 0 {
+		t.Fatalf("alice still has %d sessions listed after her client signed in as bob", len(hashes))
+	}
+}
+
 func TestSessionStore_Revocation(t *testing.T) {
 	store := NewStore(10*time.Minute, 1*time.Second)
 	defer store.Close()

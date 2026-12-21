@@ -22,8 +22,7 @@ func setupUnreachableClient(t *testing.T) (*CacheHandler, *Client) {
 	h, c, cleanup := setupCacheHandlerTest(t)
 	t.Cleanup(cleanup)
 	c.AttachCacheHandler(h)
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	muteCallbacks(c)
 	requireRead(t, h, "notes.txt", "original payload")
 	return h, c
 }

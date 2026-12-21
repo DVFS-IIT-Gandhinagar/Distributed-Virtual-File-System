@@ -53,7 +53,7 @@ Every FileServer process automatically launches an HTTP sidecar:
 During large multi-gigabyte file transfers, waiting until an operation completes to accumulate bytes causes the dashboard to display `0.00 MiB/s` for minutes, followed by an artificial spike.
 
 DVFS decouples real-time byte counters from operation completion:
-- In `UploadFile`: After each 4 MB chunk is written to disk via `WriteFile`, `h.fileServer.AddBytesWritten(uint64(len(chunk)))` is called immediately.
+- In `UploadFile`: After each 4 MB chunk is written to the staged file, `h.fileServer.AddBytesWritten(uint64(len(chunk)))` is called immediately.
 - In `DownloadFile`: After each 4 MB chunk is transmitted over the gRPC stream, `h.fileServer.AddBytesRead(uint64(n))` is called immediately.
 - Operation counters and latency durations are committed when the stream closes via `RecordWriteOp` and `RecordReadOp`.
 - **Result**: The Admin poller observes active byte movement every 5 seconds, rendering smooth, accurate throughput curves during active multi-gigabyte streams.

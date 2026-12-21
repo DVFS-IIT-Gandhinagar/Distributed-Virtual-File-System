@@ -1,6 +1,7 @@
 package fileserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -507,22 +508,12 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 		}, nil
 	}
 
-	err := h.fileServer.checkStorageQuotaWithAdditional(req.RootUser, req.Size) // check if user has exceeded storage quota before allowing upload
-	if err != nil {
-		log.Println(err)
-		opErr = err
+	if err := domain.CheckName(req.Name); err != nil {
+		opErr = fmt.Errorf("cannot create %q: %w", req.Name, err)
+		log.Printf("CreateFile: %v", opErr)
 		return &pb.CreateFileResponse{
 			Success: false,
-			Error:   err.Error(),
-		}, nil
-	}
-
-	if strings.Contains(req.Name, "/") || strings.Contains(req.Name, "\\") || req.Name == ".." || req.Name == "." || filepath.Clean(req.Name) != req.Name || filepath.IsAbs(req.Name) {
-		log.Printf("CreateFile: error - nested paths are not supported")
-		opErr = errors.New("nested paths are not supported")
-		return &pb.CreateFileResponse{
-			Success: false,
-			Error:   "nested paths are not supported",
+			Error:   opErr.Error(),
 		}, nil
 	}
 
@@ -530,7 +521,7 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	parentFID := domain.FIDFromProto(req.Fid)
 
 	// Authorize caller has write permission on parent directory
-	_, caller, authErr := h.fileServer.Authorize(ctx, parentFID, PermWrite)
+	parent, caller, authErr := h.fileServer.Authorize(ctx, parentFID, PermWrite)
 	if authErr != nil {
 		opErr = authErr
 		return &pb.CreateFileResponse{
@@ -542,6 +533,16 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	effectiveUser := req.RootUser
 	if caller != "" {
 		effectiveUser = caller
+	}
+
+	err := h.fileServer.checkRoomForUpload(parent, req.Name, req.Size)
+	if err != nil {
+		log.Println(err)
+		opErr = err
+		return &pb.CreateFileResponse{
+			Success: false,
+			Error:   err.Error(),
+		}, nil
 	}
 
 	// create file
@@ -567,25 +568,10 @@ func (h *GRPCHandler) CreateFile(ctx context.Context, req *pb.CreateFileRequest)
 	}, nil
 }
 
-// cleanupFailedUpload removes a partially uploaded file if an upload fails mid-stream or exceeds quota.
-func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, user string) {
-	if parentFID == nil || name == "" {
-		return
-	}
-	h.fileServer.mu.RLock()
-	parentInode, pErr := h.fileServer.GetInode(parentFID)
-	if pErr != nil {
-		h.fileServer.mu.RUnlock()
-		return
-	}
-	childInode, cErr := h.fileServer.GetChildInodeByName(parentInode, name)
-	h.fileServer.mu.RUnlock()
-	if cErr != nil || childInode == nil {
-		return
-	}
-
-	log.Printf("[FILESERVER] Scrapping partially uploaded file '%s' (FID: %s) for user '%s'", name, childInode.FID.String(), user)
-	if err := h.fileServer.DeleteFile(childInode.FID, user, false); err == nil {
+// cleanupFailedUpload removes the empty file that was created for an upload which then failed.
+// It goes by FID: by the time a dead upload ends, its name may belong to the user's retry.
+func (h *GRPCHandler) cleanupFailedUpload(fid *domain.FID, user string) {
+	if parentFID, name, ok := h.fileServer.removePlaceholder(fid); ok {
 		h.fileServer.NotifyFileDeletedInDir(parentFID, name, user) // CreateFile already announced it
 	}
 }
@@ -593,113 +579,85 @@ func (h *GRPCHandler) cleanupFailedUpload(parentFID *domain.FID, name string, us
 // UploadFile uploads the file chunk by chunk
 func (h *GRPCHandler) UploadFile(stream pb.FileServer_UploadFileServer) error {
 	start := time.Now()
-	var opErr error
+	refused, broken := h.receiveUpload(stream)
+	h.fileServer.RecordWriteOp(time.Since(start).Seconds()*1000.0, cmp.Or(broken, refused))
+	if broken != nil {
+		return broken
+	}
+	if refused != nil {
+		return stream.SendAndClose(&pb.UploadFileResponse{Success: false, Error: refused.Error()})
+	}
+	return stream.SendAndClose(&pb.UploadFileResponse{Success: true})
+}
+
+// receiveUpload stores one upload. The file changes only once the whole stream has arrived: it returns
+// refused for an upload the server turns down, broken when the connection fails, and cleans up after both.
+func (h *GRPCHandler) receiveUpload(stream pb.FileServer_UploadFileServer) (refused, broken error) {
+	req, err := stream.Recv()
+	if err == io.EOF {
+		// Older clients send nothing at all for an empty file.
+		return errors.New("no upload data received; update the client to upload empty files"), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if req.ParentFid == nil {
+		return errors.New("missing parentFid"), nil
+	}
+
+	// Only the first message's folder is authorized, so a later message may not name another file.
+	parentFID, name, user := domain.FIDFromProto(req.ParentFid), req.Name, req.User
+	if _, _, err := h.fileServer.Authorize(stream.Context(), parentFID, PermWrite); err != nil {
+		return err, nil
+	}
+	if caller, ok := session.UsernameFromContext(stream.Context()); ok && caller != "" {
+		user = caller
+	}
+
+	up, err := h.fileServer.beginUpload(parentFID, name)
+	if err != nil {
+		return err, nil
+	}
 	defer func() {
-		h.fileServer.RecordWriteOp(time.Since(start).Seconds()*1000.0, opErr)
+		up.discard()
+		if err := cmp.Or(broken, refused); err != nil {
+			log.Printf("UploadFile: upload of %s failed after %d bytes: %v", name, up.size, err)
+			h.cleanupFailedUpload(up.fid, user)
+		}
 	}()
 
-	var name string
-	first := true
-	var parentFID *domain.FID
-	var ogHash string
-	var chunkCount int
-	var uploadUser string
-
-	// receive in chunks
 	for {
-		chunkCount++
-		req, err := stream.Recv()
-
-		if err == io.EOF {
-			// check new hash to check if content has changed
-			newHash, err := h.fileServer.GetFileHash(parentFID, name)
-			if err != nil {
-				opErr = err
-				return stream.SendAndClose(&pb.UploadFileResponse{
-					Success: false,
-					Error:   err.Error(),
-				})
-			}
-			log.Printf("UploadFile: completed upload for file %s with new hash %s and old hash %s with %d chunks", name, newHash, ogHash, chunkCount)
-
-			// compare with original hash byte by byte
-			if newHash != ogHash {
-				log.Printf("UploadFile: file %s has been modified, new hash %s is different from original hash %s", name, newHash, ogHash)
-			}
-
-			h.fileServer.NotifyFileUpdated(parentFID, name, uploadUser)
-
-			return stream.SendAndClose(&pb.UploadFileResponse{
-				Success: true,
-			})
-		}
-		if err != nil {
-			opErr = err
-			if !first && name != "" && parentFID != nil {
-				log.Printf("UploadFile: stream error on file %s: %v. Scrapping partial file.", name, err)
-				h.cleanupFailedUpload(parentFID, name, uploadUser)
-			}
-			return err
-		}
-
-		if req.ParentFid == nil {
-			opErr = errors.New("missing parentFid")
-			return stream.SendAndClose(&pb.UploadFileResponse{
-				Success: false,
-				Error:   "missing parentFid",
-			})
-		}
-
-		if req.User != "" {
-			uploadUser = req.User
-			h.fileServer.TouchClientActivity(uploadUser)
-		}
-
-		parentFID = domain.FIDFromProto(req.ParentFid)
-
-		if first {
-			name = req.Name
-			// Enforce Policy Enforcement Point on destination directory
-			_, caller, authErr := h.fileServer.Authorize(stream.Context(), parentFID, PermWrite)
-			if authErr != nil {
-				opErr = authErr
-				return stream.SendAndClose(&pb.UploadFileResponse{
-					Success: false,
-					Error:   authErr.Error(),
-				})
-			}
-			if caller != "" {
-				uploadUser = caller
-			}
-
-			ogHash, err = h.fileServer.GetFileHash(parentFID, name) // hash of the original file before upload
-			if err != nil {
-				opErr = err
-				return stream.SendAndClose(&pb.UploadFileResponse{
-					Success: false,
-					Error:   err.Error(),
-				})
-			}
-			first = false
-		}
-
 		// Touch active session to prevent idle timeout during active streaming upload
+		if user != "" {
+			h.fileServer.TouchClientActivity(user)
+		}
 		if sess, ok := session.FromContext(stream.Context()); ok && sess != nil {
 			sess.Touch(time.Now())
 		}
 
-		err = h.fileServer.WriteFile(parentFID, name, req.Offset, req.Chunk)
-		if err != nil {
-			opErr = err
-			log.Printf("UploadFile: write error on file %s: %v. Scrapping partial file.", name, err)
-			h.cleanupFailedUpload(parentFID, name, uploadUser)
-			return stream.SendAndClose(&pb.UploadFileResponse{
-				Success: false,
-				Error:   err.Error(),
-			})
+		if (req.ParentFid != nil && domain.FIDFromProto(req.ParentFid).String() != parentFID.String()) || (req.Name != "" && req.Name != name) {
+			return errors.New("an upload must name the same file in every message"), nil
+		}
+		if err := up.write(req.Offset, req.Chunk); err != nil {
+			return err, nil
 		}
 		h.fileServer.AddBytesWritten(uint64(len(req.Chunk)))
+
+		req, err = stream.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
+
+	if err := up.commit(); err != nil {
+		return err, nil
+	}
+	log.Printf("UploadFile: stored %s (%d bytes)", name, up.size)
+	h.fileServer.NotifyFileUpdated(parentFID, name, user)
+	return nil, nil
 }
 
 // DownloadFile downloads the file by it's name in cwd
@@ -723,30 +681,7 @@ func (h *GRPCHandler) DownloadFile(req *pb.DownloadFileRequest, stream pb.FileSe
 		})
 	}
 
-	parentInode, err := h.fileServer.GetInode(parentFID)
-	if err != nil {
-		opErr = err
-		return err
-	}
-
-	inode, err := h.fileServer.GetChildInodeByName(parentInode, req.Name)
-	if err != nil {
-		log.Printf("DownloadFile: error getting child inode - %v", err)
-		opErr = err
-		return err
-	}
-
-	if inode.Type != domain.InodeTypeFile {
-		err := fmt.Errorf("Only files can be downloaded")
-		opErr = err
-		return stream.Send(&pb.DownloadFileResponse{
-			Success: false,
-			Error:   err.Error(),
-		})
-	}
-
-	path := inode.OSPath
-	file, err := os.Open(path)
+	file, err := h.fileServer.openForDownload(parentFID, req.Name)
 	if err != nil {
 		opErr = err
 		return stream.Send(&pb.DownloadFileResponse{

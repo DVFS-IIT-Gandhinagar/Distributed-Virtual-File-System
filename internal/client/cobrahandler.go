@@ -17,6 +17,7 @@ type CobraHandler struct {
 	cacheHandler *CacheHandler
 	rootCmd      *cobra.Command
 	rl           *readline.Instance
+	ask          func(question string) (string, error)
 }
 
 // NewCobraHandler creates a new Cobra-based command handler
@@ -132,19 +133,21 @@ func (h *CobraHandler) setupCommands() {
 	})
 
 	// upload
-	h.rootCmd.AddCommand(&cobra.Command{
+	uploadCmd := &cobra.Command{
 		Use:   "upload <local_path>",
 		Short: "Upload a file or folder to the current directory",
+		Long:  "Upload a file or folder to the current directory under its own name; \"upload .\" uploads the folder you are in. If the name is already taken, you are asked whether to replace it, keep both or cancel, unless a flag says so.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Printf("Uploading '%s'...\n", args[0])
-			err := h.cacheHandler.Upload(args[0])
-			if err == nil {
-				fmt.Printf("'%s' uploaded successfully\n", args[0])
-			}
-			return err
+			replace, _ := cmd.Flags().GetBool("replace")
+			keepBoth, _ := cmd.Flags().GetBool("keep-both")
+			return h.upload(args[0], replace, keepBoth)
 		},
-	})
+	}
+	uploadCmd.Flags().Bool("replace", false, "Replace an existing file, or merge into an existing folder, without asking")
+	uploadCmd.Flags().Bool("keep-both", false, "Upload under a new name if the name is taken, without asking")
+	uploadCmd.MarkFlagsMutuallyExclusive("replace", "keep-both")
+	h.rootCmd.AddCommand(uploadCmd)
 
 	// download
 	h.rootCmd.AddCommand(&cobra.Command{
@@ -413,6 +416,7 @@ func (h *CobraHandler) Start() bool {
 	}
 	defer rl.Close()
 	h.rl = rl
+	h.ask = h.askOnPrompt
 
 	// Route all notification output through readline's stdout so the prompt
 	// is correctly redrawn after each background notification message.

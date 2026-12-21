@@ -93,7 +93,7 @@ This guarantees that any file uploaded inside a shared folder automatically beco
 When an existing directory containing files and subdirectories is shared via `sharewith`, the FileServer performs a depth-first search (DFS) over the entire subtree (`collectSubtreeInodes`):
 1. Traverses all child inodes recursively under the target directory.
 2. Appends the target username to each descendant inode's `ACL.Shared` slice.
-3. Atomically writes the updated `.acl` file for each modified directory on physical disk.
+3. Atomically writes the updated `.acl` file for each modified directory on physical disk. The name is reserved: nobody can create or upload a file called `.acl`, in any case or with trailing dots or spaces, which Windows reads as the same name.
 4. Updates `fileserver_shares.json` to persist the explicit share mapping.
 
 ### 2.4 Deadlock-Free Lock Discipline

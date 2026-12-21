@@ -2,6 +2,7 @@ package fileserver
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	pb "github.com/DVFS-IIT-Gandhinagar/Distributed-Virtual-File-System/api/fileserver"
@@ -200,6 +201,9 @@ func TestHandlerRejectsNestedCreatePath(t *testing.T) {
 	}
 	if resp.Success {
 		t.Fatalf("expected nested path create to fail")
+	}
+	if !strings.Contains(resp.Error, "nested/path.txt") {
+		t.Fatalf("the error must name the file, got %q", resp.Error)
 	}
 }
 

@@ -182,6 +182,7 @@ type mockUploadServer struct {
 	idx      int
 	response *pb.UploadFileResponse
 	onRecv   func(idx int)
+	endErr   error // returned after the last request; nil means a clean end
 }
 
 func (m *mockUploadServer) Context() context.Context {
@@ -195,6 +196,9 @@ func (m *mockUploadServer) Recv() (*pb.UploadFileRequest, error) {
 		m.onRecv(m.idx)
 	}
 	if m.idx >= len(m.requests) {
+		if m.endErr != nil {
+			return nil, m.endErr
+		}
 		return nil, io.EOF
 	}
 	req := m.requests[m.idx]
