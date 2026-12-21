@@ -12,6 +12,14 @@ import (
 	"github.com/chzyer/readline"
 )
 
+type conflictChoice int
+
+const (
+	choiceCancel conflictChoice = iota
+	choiceReplace
+	choiceKeepBoth
+)
+
 // upload uploads a local file or folder. If its name is taken in the current folder, the flags
 // decide what happens, and without a flag the user does.
 func (h *CobraHandler) upload(localPath string, replace, keepBoth bool) error {
@@ -39,16 +47,20 @@ func (h *CobraHandler) upload(localPath string, replace, keepBoth bool) error {
 		if replace && !sameKind {
 			return fmt.Errorf("cannot replace '%s': only one of the two is a folder", name)
 		}
-		if !replace && !keepBoth {
-			replace, keepBoth, err = h.askAboutConflict(old, newName, sameKind)
+		choice := choiceReplace
+		switch {
+		case keepBoth:
+			choice = choiceKeepBoth
+		case !replace:
+			choice, err = h.askAboutConflict(old, newName, sameKind)
 			if err != nil {
 				return err
 			}
 		}
-		switch {
-		case keepBoth:
+		switch choice {
+		case choiceKeepBoth:
 			name = newName
-		case !replace:
+		case choiceCancel:
 			fmt.Println("Upload cancelled")
 			return nil
 		}
@@ -66,8 +78,7 @@ func (h *CobraHandler) upload(localPath string, replace, keepBoth bool) error {
 	return nil
 }
 
-// askAboutConflict asks what to do with an upload whose name is taken. Neither means cancel.
-func (h *CobraHandler) askAboutConflict(old *FileInfo, newName string, canReplace bool) (replace, keepBoth bool, err error) {
+func (h *CobraHandler) askAboutConflict(old *FileInfo, newName string, canReplace bool) (conflictChoice, error) {
 	question := "Choose k or c: "
 	if old.Type == domain.InodeTypeDirectory {
 		fmt.Printf("A folder called '%s' already exists here.\n", old.Name)
@@ -89,19 +100,19 @@ func (h *CobraHandler) askAboutConflict(old *FileInfo, newName string, canReplac
 		answer, err := h.ask(question)
 		if err != nil {
 			if errors.Is(err, readline.ErrInterrupt) || errors.Is(err, io.EOF) {
-				return false, false, nil
+				return choiceCancel, nil
 			}
-			return false, false, err
+			return choiceCancel, err
 		}
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "r", "replace", "merge":
 			if canReplace {
-				return true, false, nil
+				return choiceReplace, nil
 			}
 		case "k", "keep", "keep both":
-			return false, true, nil
+			return choiceKeepBoth, nil
 		case "c", "cancel":
-			return false, false, nil
+			return choiceCancel, nil
 		}
 	}
 }

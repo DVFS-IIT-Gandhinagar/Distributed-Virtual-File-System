@@ -95,8 +95,7 @@ func TestCacheHandlerReadFileMissThenHit(t *testing.T) {
 	defer cleanup()
 
 	// Without its callback the change below stays unannounced, so only a cache hit returns the old content.
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	muteCallbacks(c)
 
 	firstRead, err := h.ReadFile("notes.txt")
 	if err != nil {
@@ -302,9 +301,14 @@ func TestCacheHandlerClearCacheRemovesCachedFiles(t *testing.T) {
 	}
 }
 
-// uploadCacheTest starts a server that refuses the data of files named failName and, while
-// *failListing is set, every folder listing.
-func uploadCacheTest(t *testing.T, failName string, failListing *atomic.Bool) *CacheHandler {
+func muteCallbacks(c *Client) {
+	_ = c.stopCallback()
+	c.stopCallback = nil
+}
+
+// cacheHandlerWithFlakyServer starts a server that refuses the data of files named failName and,
+// while *failListing is set, every folder listing.
+func cacheHandlerWithFlakyServer(t *testing.T, failName string, failListing *atomic.Bool) *CacheHandler {
 	t.Helper()
 	restoreWD := withTempWorkingDir(t)
 	t.Cleanup(restoreWD)
@@ -321,8 +325,7 @@ func uploadCacheTest(t *testing.T, failName string, failListing *atomic.Bool) *C
 	t.Cleanup(cleanupFS)
 	c := connectTestClient(t, "alice", "alice", fsAddr)
 	// Users get no notice of their own changes; without a session this test server would send them.
-	_ = c.stopCallback()
-	c.stopCallback = nil
+	muteCallbacks(c)
 	h := NewCacheHandler(c, c.rootFID)
 	t.Cleanup(h.ClearCache)
 	return h
@@ -358,7 +361,6 @@ func writeLocalFolder(t *testing.T, files map[string]int) string {
 	return dir
 }
 
-// ls must show what the server holds after a folder upload, also one cut off halfway.
 func TestCacheHandlerListsUploadedFolder(t *testing.T) {
 	files := map[string]int{"a.jpg": 5000, "c.jpg": 2000, filepath.Join("sub", "b.jpg"): 3000}
 	tests := []struct {
@@ -371,7 +373,7 @@ func TestCacheHandlerListsUploadedFolder(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			h := uploadCacheTest(t, tt.failName, nil)
+			h := cacheHandlerWithFlakyServer(t, tt.failName, nil)
 			err := h.Upload(writeLocalFolder(t, files), "photos")
 			if (err != nil) != (tt.failName != "") {
 				t.Fatalf("Upload returned %v", err)
@@ -396,7 +398,7 @@ func TestCacheHandlerListsUploadedFolder(t *testing.T) {
 
 func TestCacheHandlerUploadAfterFailedListing(t *testing.T) {
 	var failListing atomic.Bool
-	h := uploadCacheTest(t, "", &failListing)
+	h := cacheHandlerWithFlakyServer(t, "", &failListing)
 	if err := h.Upload(writeLocalFolder(t, map[string]int{"a.jpg": 10}), "photos"); err != nil {
 		t.Fatalf("Upload failed: %v", err)
 	}

@@ -152,8 +152,6 @@ func TestInodeStorePathNormalization(t *testing.T) {
 	}
 }
 
-// A server can be killed at any moment, and one that starts without its index numbers every
-// folder again, so that clients upload into the wrong one.
 func TestInodeStoreSaveNeverLeavesNoIndex(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewInodeStore(dir)
@@ -277,7 +275,6 @@ func TestInodeStoreChangesSurviveRestart(t *testing.T) {
 	}
 }
 
-// A kill or a full disk can cut the file anywhere.
 func TestInodeStoreSurvivesACutOffSave(t *testing.T) {
 	dir := t.TempDir()
 	store := openInodeStore(t, dir)
@@ -302,7 +299,6 @@ func TestInodeStoreSurvivesACutOffSave(t *testing.T) {
 		if id, ok := restarted.Get("alice"); !ok || id != want {
 			t.Fatalf("cut at byte %d of %d: alice is %d (known: %v), want %d", size, len(after), id, ok, want)
 		}
-		// What is saved from here on must be readable, too.
 		saveInodeStore(t, restarted)
 		id := restarted.GetOrAssign("alice/new")
 		saveInodeStore(t, restarted)
@@ -330,7 +326,7 @@ func TestInodeStoreSaveReplacesAMissingIndex(t *testing.T) {
 func TestInodeStoreFileStaysSmall(t *testing.T) {
 	store := openInodeStore(t, t.TempDir())
 	saveInodeStore(t, store)
-	for range 5000 { // one file, uploaded and deleted over and over
+	for range 5000 {
 		store.GetOrAssign("alice/report.pdf")
 		store.Remove("alice/report.pdf")
 		saveInodeStore(t, store)

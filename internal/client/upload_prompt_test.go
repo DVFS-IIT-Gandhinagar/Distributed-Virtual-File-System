@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// serverFiles returns every file on the server as path -> content.
 func serverFiles(t *testing.T, c *Client) map[string]string {
 	t.Helper()
 	got := map[string]string{}
@@ -135,7 +134,6 @@ func TestUnusedName(t *testing.T) {
 	}
 }
 
-// "." and ".." are not names, so they upload under the folder's real name, as any other path does.
 // The client's own cache, kept in the folder it started in, is not part of that folder's files.
 func TestUploadCommand_DotUploadsTheFolderByName(t *testing.T) {
 	for _, line := range []string{"upload .", "upload ./", "upload sub/.."} {

@@ -392,7 +392,6 @@ func TestCreateFile_CannotTouchAFoldersPermissions(t *testing.T) {
 	}
 }
 
-// Merging a folder into a file of the same name, or uploading a file over a folder, must fail.
 func TestCreateFile_NameTakenByTheOtherType(t *testing.T) {
 	for _, existing := range []domain.InodeType{domain.InodeTypeFile, domain.InodeTypeDirectory} {
 		t.Run(existing.String(), func(t *testing.T) {

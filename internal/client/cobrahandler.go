@@ -17,7 +17,7 @@ type CobraHandler struct {
 	cacheHandler *CacheHandler
 	rootCmd      *cobra.Command
 	rl           *readline.Instance
-	ask          func(question string) (string, error) // reads one answer from the user
+	ask          func(question string) (string, error)
 }
 
 // NewCobraHandler creates a new Cobra-based command handler

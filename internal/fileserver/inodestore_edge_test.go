@@ -52,8 +52,6 @@ func TestInodeStoreRenamePrefixSubtree(t *testing.T) {
 	}
 }
 
-// TestInodeStoreRefusesUnreadableIndex: clients know every file and folder by its number, so
-// starting from 0 again would point them at the wrong ones. Only an admin can decide what to do.
 func TestInodeStoreRefusesUnreadableIndex(t *testing.T) {
 	for name, content := range map[string]string{"corrupt": "{corrupted json content...", "emptied": ""} {
 		t.Run(name, func(t *testing.T) {

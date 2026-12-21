@@ -201,7 +201,6 @@ func TestClientUploadEmptyFile(t *testing.T) {
 	}
 }
 
-// dropDataStream makes the server lose the connection as soon as file data arrives.
 type dropDataStream struct{ grpc.ServerStream }
 
 func (s dropDataStream) RecvMsg(m any) error {
@@ -242,7 +241,6 @@ func TestClientUploadBrokenInFirstChunkLeavesNoFile(t *testing.T) {
 	}
 }
 
-// Python's venv and node_modules hold links. They are skipped, and must not stop the upload.
 func TestClientUploadFolderWithLinks(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "venv")
 	if err := os.MkdirAll(filepath.Join(local, "lib"), 0755); err != nil {
@@ -283,7 +281,6 @@ func TestClientUploadFolderWithLinks(t *testing.T) {
 	}
 }
 
-// A name the server can't store must not stop a folder upload, and the user must learn which file.
 func TestClientUploadFolderWithNamesTheServerRefuses(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "photos")
 	if err := os.MkdirAll(local, 0755); err != nil {
@@ -336,7 +333,6 @@ func TestClientUploadFolderWithNamesTheServerRefuses(t *testing.T) {
 	}
 }
 
-// Any other failure inside a folder must say which file it was.
 func TestClientUploadFolderErrorNamesTheFile(t *testing.T) {
 	failData := grpc.StreamInterceptor(func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		return handler(srv, failNamedStream{ss, "b.jpg"})

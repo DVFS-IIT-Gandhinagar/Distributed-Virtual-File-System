@@ -813,7 +813,7 @@ def j_invalidation(p):
 def j_quota(p):
     mb = 2**20
 
-    def set_quota(user, size):  # the admin console is not driven; this is the file it makes the fileserver write
+    def restart_with_quota(user, size):  # the admin console is not driven; this is the file it makes the fileserver write
         stop_proc(p.run, "fileserver")
         (p.data / "quota_config.json").write_text(json.dumps({user: size}))
         start_proc(p.run, "fileserver")
@@ -821,7 +821,7 @@ def j_quota(p):
 
     with p.client("alice") as a:
         a.login()
-    set_quota(a.user, 10 * mb)
+    restart_with_quota(a.user, 10 * mb)
 
     def put(client, name, size, fill):
         (client.cwd / name).parent.mkdir(exist_ok=True)
@@ -839,7 +839,7 @@ def j_quota(p):
         p.check("a version over the quota is refused and the old one kept",
                 "quota exceeded" in out and stored("big.bin") == b"2" * 8 * mb, out)
         put(a, "docs/a.txt", mb, b"1")
-    set_quota(a.user, 5 * mb)
+    restart_with_quota(a.user, 5 * mb)
     with p.client("alice") as a:
         a.open(a.login())
         for what, name in (("file", "big.bin"), ("folder", "docs/a.txt")):

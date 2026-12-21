@@ -21,6 +21,10 @@ const inodeIndexFilename = domain.InodeIndexFilename
 // and an ID given out in them must never come to mean another file.
 const restartIDGap = 1_000_000
 
+// fullWriteSlack is how many more changes than files the index may collect before Save writes it in
+// full again, so that a small index is not rewritten after every few uploads.
+const fullWriteSlack = 1000
+
 // InodeIndexData represents the persistent inode mapping. The index file starts with one of these,
 // followed by an indexChange for each path that changed since it was written.
 type InodeIndexData struct {
@@ -42,9 +46,9 @@ type InodeStore struct {
 	data      InodeIndexData
 	mu        sync.Mutex
 
-	canAppend bool         // the index file is whole and holds everything but unsaved
-	unsaved   bytes.Buffer // indexChanges since the last Save
-	changes   int          // indexChanges since the index was last written in full
+	canAppend             bool         // the index file is whole and holds everything but unsaved
+	unsaved               bytes.Buffer // indexChanges since the last Save
+	changesSinceFullWrite int          // indexChanges since the index was last written in full
 }
 
 // normalizePath converts OS-specific path separators to forward slashes
@@ -75,13 +79,13 @@ func NewInodeStore(rootDir string) (*InodeStore, error) {
 	return store, nil
 }
 
-// load reads the index file from disk if it exists.
 func unreadableIndexError(path string, err error) error {
 	return fmt.Errorf("inode index %s is unreadable (%v): it holds the numbers clients use for every "+
 		"file and folder, so the server will not start without it. Restore it from a backup, or "+
 		"delete it to number everything again, which breaks clients' links and saved folders", path, err)
 }
 
+// load reads the index file from disk if it exists.
 func (s *InodeStore) load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -144,7 +148,7 @@ func (s *InodeStore) removeLocked(path string) {
 func (s *InodeStore) recordLocked(c indexChange) {
 	if s.canAppend { // otherwise the next Save writes everything anyway
 		_ = json.NewEncoder(&s.unsaved).Encode(c) // cannot fail: a Buffer, and only plain fields
-		s.changes++
+		s.changesSinceFullWrite++
 	}
 }
 
@@ -229,7 +233,7 @@ func (s *InodeStore) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.canAppend && s.changes <= len(s.data.PathToID)+1000 {
+	if s.canAppend && s.changesSinceFullWrite <= len(s.data.PathToID)+fullWriteSlack {
 		err := s.appendLocked()
 		if err == nil {
 			return nil
@@ -272,6 +276,6 @@ func (s *InodeStore) writeLocked() error {
 
 	s.canAppend = true
 	s.unsaved.Reset()
-	s.changes = 0
+	s.changesSinceFullWrite = 0
 	return nil
 }

@@ -510,6 +510,12 @@ func pathContainsTrashSegment(path string) bool {
 	return false
 }
 
+// inOwnersTrashLocked reports whether inode is in the trash of the user whose folder it is in. That
+// is not the caller's trash when the folder is shared with them.
+func (fs *FileServer) inOwnersTrashLocked(inode *domain.Inode) bool {
+	return fs.isUnderRootTrashLocked(inode, rootOf(inode).FID)
+}
+
 func (fs *FileServer) isUnderRootTrashLocked(inode *domain.Inode, rootFID *domain.FID) bool {
 	if inode == nil || rootFID == nil {
 		return false
@@ -977,7 +983,6 @@ func (fs *FileServer) checkStorageQuota(username string) error {
 	return fs.checkStorageQuotaWithAdditional(username, 0)
 }
 
-// childFileLocked returns the file called name in a folder.
 func (fs *FileServer) childFileLocked(parentFID *domain.FID, name string) (*domain.Inode, error) {
 	parentInode, err := fs.GetInode(parentFID)
 	if err != nil {
@@ -1005,7 +1010,7 @@ func (fs *FileServer) openForDownload(parentFID *domain.FID, name string) (*os.F
 	if err != nil {
 		return nil, err
 	}
-	return os.OpenInRoot(fs.rootDir, relPath) // see commit: os.Open would block the swap on Windows
+	return os.OpenInRoot(fs.rootDir, relPath) // os.Open would block the swap on Windows
 }
 
 // find the inode in parent's children (should be existing)
@@ -1437,9 +1442,7 @@ func (fs *FileServer) CreateFile(parentFID *domain.FID, name, root_user string, 
 		return existingInode.FID, nil
 	}
 
-	// Disallow creating inside trash. The folder owner's trash, which is not the caller's when the
-	// folder is shared with them.
-	if fs.isUnderRootTrashLocked(parentInode, rootOf(parentInode).FID) {
+	if fs.inOwnersTrashLocked(parentInode) {
 		return nil, fmt.Errorf("cannot create files/directories inside trash")
 	}
 

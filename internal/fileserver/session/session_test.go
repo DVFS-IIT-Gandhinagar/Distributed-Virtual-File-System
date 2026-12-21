@@ -158,7 +158,6 @@ func TestSessionStore_PerUserLimitAndEviction(t *testing.T) {
 	}
 }
 
-// Windows closed without exit keep their sessions, so reaching the cap must not end one in use.
 func TestSessionStore_EvictsTheLongestIdleSession(t *testing.T) {
 	store := NewStore(10*time.Minute, 1*time.Second)
 	defer store.Close()

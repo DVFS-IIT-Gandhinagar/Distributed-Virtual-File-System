@@ -25,7 +25,6 @@ type stagedUpload struct {
 	size      uint64
 }
 
-// resetStaging drops uploads that a previous run did not finish.
 func (fs *FileServer) resetStaging() error {
 	dir := filepath.Join(fs.rootDir, stagingDirName)
 	if err := os.RemoveAll(dir); err != nil {
@@ -50,7 +49,6 @@ func (fs *FileServer) beginUpload(parentFID *domain.FID, name string) (*stagedUp
 	return &stagedUpload{fs: fs, parentFID: parentFID, fid: inode.FID, file: f}, nil
 }
 
-// write appends a chunk. Clients send chunks in order.
 func (u *stagedUpload) write(offset uint64, chunk []byte) error {
 	if offset != u.size {
 		return fmt.Errorf("upload chunk starts at byte %d, expected %d", offset, u.size)
@@ -76,7 +74,7 @@ func (u *stagedUpload) write(offset uint64, chunk []byte) error {
 // The FID is compared, not the name: the name may by now belong to another file.
 func (u *stagedUpload) targetLocked(size uint64) (*domain.Inode, error) {
 	inode, ok := u.fs.inodes[u.fid.String()]
-	if !ok || inode.Parent.FID.String() != u.parentFID.String() || u.fs.isUnderRootTrashLocked(inode, rootOf(inode).FID) {
+	if !ok || inode.Parent.FID.String() != u.parentFID.String() || u.fs.inOwnersTrashLocked(inode) {
 		return nil, errors.New("file was deleted or moved during the upload")
 	}
 	if err := u.fs.checkQuotaLocked(inode, size-min(size, inode.Size)); err != nil {

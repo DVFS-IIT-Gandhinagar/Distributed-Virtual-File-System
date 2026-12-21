@@ -513,7 +513,6 @@ func (c *Client) Upload(localPath string) (*domain.FID, error) {
 	return c.UploadAs(localPath, name)
 }
 
-// isCacheDir reports whether path is the folder this client keeps its downloads in.
 func isCacheDir(path string) bool {
 	if filepath.Base(path) != filepath.Base(CacheDir) {
 		return false
