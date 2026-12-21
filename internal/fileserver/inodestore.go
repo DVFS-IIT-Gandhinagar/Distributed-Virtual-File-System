@@ -264,7 +264,7 @@ func (s *InodeStore) writeLocked() error {
 	}
 
 	tmpPath := s.indexPath + ".tmp"
-	if err := os.WriteFile(tmpPath, append(data, '\n'), 0644); err != nil {
+	if err := writeSynced(tmpPath, append(data, '\n')); err != nil {
 		return fmt.Errorf("failed to write tmp inode index: %w", err)
 	}
 
@@ -278,4 +278,18 @@ func (s *InodeStore) writeLocked() error {
 	s.unsaved.Reset()
 	s.changesSinceFullWrite = 0
 	return nil
+}
+
+// writeSynced writes data to path and waits until it is on the disk. Without the sync, a power cut
+// can store the rename that follows before the data, leaving an empty index that stops the server.
+func writeSynced(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }
